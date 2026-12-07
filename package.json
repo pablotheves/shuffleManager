@@ -1,0 +1,72 @@
+{
+  "name": "shuffle-manager",
+  "productName": "Shuffle Manager",
+  "version": "1.0.0",
+  "description": "Gerenciador desktop X-Ray para iPod Shuffle 4ª Geração",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:web": "vite",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:web": "tsc --noEmit && vite build",
+    "build": "npm run build:electron && npm run build:web",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.pablotheves.shufflemanager",
+    "productName": "Shuffle Manager",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ]
+    },
+    "portable": {
+      "artifactName": "Shuffle-Manager-${version}-Portable.exe"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pablotheves/shuffleManager.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/pablotheves/shuffleManager/issues"
+  },
+  "homepage": "https://github.com/pablotheves/shuffleManager#readme",
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0",
+    "fluent-ffmpeg": "^2.1.3",
+    "lucide-react": "^1.88.0",
+    "music-metadata": "^13.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/fluent-ffmpeg": "^2.1.28",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
