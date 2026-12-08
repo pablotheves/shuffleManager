@@ -86,6 +86,22 @@ function getPlaylistDeleteKey(
   ]);
 }
 
+function getQueuedPlaylistRename(
+  playlist: Pick<IpodPlaylist, 'id' | 'name' | 'trackIds'>,
+  changes: PendingSyncChange[]
+): Extract<PendingSyncChange, { type: 'playlist_rename' }> | undefined {
+  const playlistKey = getPlaylistDeleteKey(playlist);
+  return changes.find(
+    (change): change is Extract<PendingSyncChange, { type: 'playlist_rename' }> =>
+      change.type === 'playlist_rename' &&
+      getPlaylistDeleteKey({
+        playlistId: change.playlistId,
+        name: change.oldName,
+        trackIds: change.trackIds,
+      }) === playlistKey
+  );
+}
+
 export function App() {
   const [connected, setConnected] = useState(false);
   const [justConnected, setJustConnected] = useState(false);
@@ -96,6 +112,8 @@ export function App() {
   const [selectedAlbumKey, setSelectedAlbumKey] = useState<string | null>(null);
   const [albumCarouselIndex, setAlbumCarouselIndex] = useState(0);
   const [selectedPlaylistIndex, setSelectedPlaylistIndex] = useState<number | null>(null);
+  const [isEditingPlaylistName, setIsEditingPlaylistName] = useState(false);
+  const [playlistNameDraft, setPlaylistNameDraft] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const albumSwipeStartX = useRef<number | null>(null);
@@ -483,6 +501,15 @@ export function App() {
     return list;
   }, [database, activeView, selectedAlbumKey, selectedPlaylistIndex, searchQuery, albums]);
 
+  const userPlaylists = database?.playlists.filter((playlist) => !playlist.isMaster) ?? [];
+  const selectedPlaylist =
+    selectedPlaylistIndex === null ? undefined : userPlaylists[selectedPlaylistIndex];
+  const selectedPlaylistRename = selectedPlaylist
+    ? getQueuedPlaylistRename(selectedPlaylist, pendingChanges)
+    : undefined;
+  const selectedPlaylistDisplayName =
+    selectedPlaylistRename?.newName ?? selectedPlaylist?.name ?? '';
+
   // Audio Playback
   const playTrack = (track: IpodTrack) => {
     const audio = audioRef.current;
@@ -600,6 +627,7 @@ export function App() {
 
   const handleQueuePlaylistDelete = (playlist: IpodPlaylist) => {
     const playlistKey = getPlaylistDeleteKey(playlist);
+    const queuedRename = getQueuedPlaylistRename(playlist, pendingChanges);
     const queuedDelete = pendingChanges.find(
       (change) => change.type === 'playlist_delete' && getPlaylistDeleteKey(change) === playlistKey
     );
@@ -611,7 +639,7 @@ export function App() {
 
     const trackIds = Array.from(new Set(playlist.trackIds));
     setPendingChanges((prev) => [
-      ...prev,
+      ...prev.filter((change) => change.id !== queuedRename?.id),
       {
         id: `del-playlist-${playlist.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         type: 'playlist_delete',
@@ -623,17 +651,99 @@ export function App() {
     ]);
     showToast(
       'warn',
-      `"${playlist.name}" e ${trackIds.length} música(s) marcadas para remoção. Revise antes de sincronizar.`
+      `"${playlist.name}" e ${trackIds.length} música(s) marcadas para remoção. Revise antes de sincronizar.${
+        queuedRename ? ' A renomeação pendente foi descartada.' : ''
+      }`
     );
+  };
+
+  const handleStartPlaylistRename = () => {
+    if (!selectedPlaylist || pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(selectedPlaylist))) {
+      showToast('warn', 'Cancele a remoção pendente antes de renomear esta playlist.');
+      return;
+    }
+    setPlaylistNameDraft(selectedPlaylistDisplayName);
+    setIsEditingPlaylistName(true);
+  };
+
+  const handleSavePlaylistRename = () => {
+    if (!selectedPlaylist) return;
+    const newName = playlistNameDraft.trim();
+    if (!newName || newName.length > 100) {
+      showToast('warn', 'O nome da playlist deve ter entre 1 e 100 caracteres.');
+      return;
+    }
+
+    const playlistKey = getPlaylistDeleteKey(selectedPlaylist);
+    const queuedRename = getQueuedPlaylistRename(selectedPlaylist, pendingChanges);
+    if (newName === selectedPlaylist.name) {
+      if (queuedRename) {
+        setPendingChanges((changes) => changes.filter((change) => change.id !== queuedRename.id));
+        showToast('info', 'Renomeação da playlist removida da fila.');
+      }
+      setIsEditingPlaylistName(false);
+      return;
+    }
+
+    if (pendingPlaylistDeleteIds.has(playlistKey)) {
+      showToast('warn', 'Cancele a remoção pendente antes de renomear esta playlist.');
+      return;
+    }
+
+    const hasNameConflict = userPlaylists.some(
+      (playlist) =>
+        getPlaylistDeleteKey(playlist) !== playlistKey &&
+        playlist.name.trim().toLowerCase() === newName.toLowerCase()
+    );
+    const hasQueuedNameConflict = pendingChanges.some(
+      (change) =>
+        (change.type === 'playlist_create' && change.name.toLowerCase() === newName.toLowerCase()) ||
+        (change.type === 'playlist_rename' &&
+          getPlaylistDeleteKey({
+            playlistId: change.playlistId,
+            name: change.oldName,
+            trackIds: change.trackIds,
+          }) !== playlistKey &&
+          change.newName.toLowerCase() === newName.toLowerCase())
+    );
+    if (hasNameConflict || hasQueuedNameConflict) {
+      showToast('warn', 'Já existe uma playlist com esse nome.');
+      return;
+    }
+
+    setPendingChanges((changes) => {
+      const currentRename = getQueuedPlaylistRename(selectedPlaylist, changes);
+      if (currentRename) {
+        return changes.map((change) =>
+          change.id === currentRename.id ? { ...currentRename, newName } : change
+        );
+      }
+      return [
+        ...changes,
+        {
+          id: `rename-playlist-${selectedPlaylist.id}-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 7)}`,
+          type: 'playlist_rename',
+          checked: true,
+          playlistId: selectedPlaylist.id,
+          oldName: selectedPlaylist.name,
+          newName,
+          trackIds: [...selectedPlaylist.trackIds],
+        },
+      ];
+    });
+    setIsEditingPlaylistName(false);
+    showToast('info', `Renomeação para "${newName}" adicionada. Revise e sincronize para aplicar.`);
   };
 
   const handleConfirmSync = async () => {
     if (!pendingChanges.some((change) => change.checked)) return;
 
-    const selectedPlaylist =
-      activeView === 'playlist' && selectedPlaylistIndex !== null
-        ? database?.playlists.filter((playlist) => !playlist.isMaster)[selectedPlaylistIndex]
-        : undefined;
+    const playlistAtSyncStart = activeView === 'playlist' ? selectedPlaylist : undefined;
+    const playlistRenameAtSyncStart = playlistAtSyncStart
+      ? getQueuedPlaylistRename(playlistAtSyncStart, pendingChanges)
+      : undefined;
     const removesCurrentTrack =
       currentTrack &&
       pendingChanges.some((change) => {
@@ -673,7 +783,10 @@ export function App() {
       if (activeView === 'playlist') {
         const nextPlaylists = res.database.playlists.filter((playlist) => !playlist.isMaster);
         const nextSelectedIndex = nextPlaylists.findIndex(
-          (playlist) => playlist.id === selectedPlaylist?.id
+          (playlist) =>
+            playlist.id === playlistAtSyncStart?.id &&
+            playlist.name ===
+              (playlistRenameAtSyncStart?.newName ?? playlistAtSyncStart?.name)
         );
         if (nextSelectedIndex < 0) {
           setActiveView('tracks');
@@ -834,44 +947,46 @@ export function App() {
               <Ipod3D colorId={ipodColor} isPlaying={isPlaying} connected={connected} size="md" />
             )}
 
-            {/* Official 9 iPod Shuffle 4G Colors */}
-            <div className="w-full mt-2 pt-2 border-t border-white/5">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-medium text-slate-400">
-                  Cor do iPod
-                </span>
-                <span className="text-[11px] text-slate-300 font-medium">
-                  {IPOD_COLORS.find((c) => c.id === ipodColor)?.name}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-1">
-                {IPOD_COLORS.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => handleIpodColorChange(c.id)}
-                    title={c.name}
-                    className={`w-5 h-5 rounded-full transition-transform ${
-                      ipodColor === c.id
-                        ? 'scale-125 ring-2 ring-white ring-offset-2 ring-offset-[#0e1016]'
-                        : 'hover:scale-110 opacity-85 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: c.hex }}
-                  />
-                ))}
-              </div>
-              <p
-                className="mt-2 truncate text-[10px] text-slate-500"
-                title={
-                  database
-                    ? `A cor será lembrada para ${database.deviceName}`
-                    : 'Conecte um iPod para salvar a cor pelo nome'
-                }
-              >
-                {database
-                  ? `Cor lembrada para ${database.deviceName}`
-                  : 'Conecte um iPod para salvar a cor pelo nome'}
-              </p>
-            </div>
+            {activeView === 'tracks' && (
+              <>
+                {/* Official 9 iPod Shuffle 4G Colors */}
+                <div className="w-full mt-2 pt-2 border-t border-white/5">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-medium text-slate-400">Cor do iPod</span>
+                    <span className="text-[11px] text-slate-300 font-medium">
+                      {IPOD_COLORS.find((c) => c.id === ipodColor)?.name}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    {IPOD_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        onClick={() => handleIpodColorChange(c.id)}
+                        title={c.name}
+                        className={`w-5 h-5 rounded-full transition-transform ${
+                          ipodColor === c.id
+                            ? 'scale-125 ring-2 ring-white ring-offset-2 ring-offset-[#0e1016]'
+                            : 'hover:scale-110 opacity-85 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    ))}
+                  </div>
+                  <p
+                    className="mt-2 truncate text-[10px] text-slate-500"
+                    title={
+                      database
+                        ? `A cor será lembrada para ${database.deviceName}`
+                        : 'Conecte um iPod para salvar a cor pelo nome'
+                    }
+                  >
+                    {database
+                      ? `Cor lembrada para ${database.deviceName}`
+                      : 'Conecte um iPod para salvar a cor pelo nome'}
+                  </p>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Storage Bar */}
@@ -1053,68 +1168,75 @@ export function App() {
             </p>
             {database?.playlists
               .filter((p) => !p.isMaster)
-              .map((pl, index) => (
-                <div
-                  key={`${pl.id}-${index}`}
-                  className={`flex items-center gap-1 rounded-xl transition-colors ${
-                    activeView === 'playlist' && selectedPlaylistIndex === index
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
-                      : 'text-slate-400 hover:bg-white/5 hover:text-white'
-                  } ${
-                    pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
-                      ? 'opacity-55'
-                      : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveView('playlist');
-                      setSelectedPlaylistIndex(index);
-                      setSelectedAlbumKey(null);
-                      setSearchQuery('');
-                    }}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-xs font-medium"
-                  >
-                    <ListMusic className="h-4 w-4 shrink-0 text-sky-400" />
-                    <span
-                      className={`truncate ${
-                        pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl)) ? 'line-through' : ''
-                      }`}
-                    >
-                      {pl.name}
-                    </span>
-                    <span className="ml-auto text-[10px] text-slate-500">
-                      {pl.trackIds.length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={
+              .map((pl, index) => {
+                const queuedRename = getQueuedPlaylistRename(pl, pendingChanges);
+                const displayName = queuedRename?.newName ?? pl.name;
+                return (
+                  <div
+                    key={`${pl.id}-${index}`}
+                    className={`flex items-center gap-1 rounded-xl transition-colors ${
+                      activeView === 'playlist' && selectedPlaylistIndex === index
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                        : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    } ${
                       pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
-                        ? `Cancelar remoção da playlist ${pl.name}`
-                        : `Marcar remoção da playlist ${pl.name}`
-                    }
-                    title={
-                      pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
-                        ? 'Cancelar remoção da playlist e das músicas'
-                        : 'Remover playlist e suas músicas na próxima sincronização'
-                    }
-                    onClick={() => handleQueuePlaylistDelete(pl)}
-                    className={`mr-1.5 rounded-lg p-1.5 transition-colors ${
-                      pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
-                        ? 'text-rose-300 hover:bg-rose-500/15'
-                        : 'text-slate-500 hover:bg-rose-500/10 hover:text-rose-300'
+                        ? 'opacity-55'
+                        : ''
                     }`}
                   >
-                    {pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl)) ? (
-                      <X className="h-3.5 w-3.5" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingPlaylistName(false);
+                        setActiveView('playlist');
+                        setSelectedPlaylistIndex(index);
+                        setSelectedAlbumKey(null);
+                        setSearchQuery('');
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-xs font-medium"
+                    >
+                      <ListMusic className="h-4 w-4 shrink-0 text-sky-400" />
+                      <span
+                        className={`truncate ${
+                          pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                            ? 'line-through'
+                            : ''
+                        }`}
+                      >
+                        {displayName}
+                      </span>
+                      <span className="ml-auto text-[10px] text-slate-500">
+                        {pl.trackIds.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={
+                        pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                          ? `Cancelar remoção da playlist ${displayName}`
+                          : `Marcar remoção da playlist ${displayName}`
+                      }
+                      title={
+                        pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                          ? 'Cancelar remoção da playlist e das músicas'
+                          : 'Remover playlist e suas músicas na próxima sincronização'
+                      }
+                      onClick={() => handleQueuePlaylistDelete(pl)}
+                      className={`mr-1.5 rounded-lg p-1.5 transition-colors ${
+                        pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                          ? 'text-rose-300 hover:bg-rose-500/15'
+                          : 'text-slate-500 hover:bg-rose-500/10 hover:text-rose-300'
+                      }`}
+                    >
+                      {pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl)) ? (
+                        <X className="h-3.5 w-3.5" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
           </div>
         </aside>
 
@@ -1278,6 +1400,70 @@ export function App() {
 
           {/* Content View */}
           <div className="flex-1 overflow-y-auto p-6">
+            {connected && activeView === 'playlist' && selectedPlaylist && (
+              <div className="mb-5 flex min-h-12 items-center justify-between gap-4">
+                <div className="min-w-0">
+                  {isEditingPlaylistName ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        autoFocus
+                        maxLength={100}
+                        value={playlistNameDraft}
+                        onChange={(event) => setPlaylistNameDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            handleSavePlaylistRename();
+                          } else if (event.key === 'Escape') {
+                            setIsEditingPlaylistName(false);
+                            setPlaylistNameDraft(selectedPlaylistDisplayName);
+                          }
+                        }}
+                        aria-label="Nome da playlist"
+                        className="w-full max-w-md rounded-lg border border-emerald-400/40 bg-white/5 px-3 py-2 text-lg font-semibold text-white outline-none focus:border-emerald-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSavePlaylistRename}
+                        aria-label="Salvar nome da playlist"
+                        className="rounded-lg p-2 text-emerald-300 transition hover:bg-emerald-400/10"
+                      >
+                        <CheckCircle2 className="h-5 w-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingPlaylistName(false);
+                          setPlaylistNameDraft(selectedPlaylistDisplayName);
+                        }}
+                        aria-label="Cancelar edição do nome"
+                        className="rounded-lg p-2 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleStartPlaylistRename}
+                      disabled={isSyncing}
+                      title="Clique para renomear a playlist"
+                      className="group flex max-w-full items-center gap-2 rounded-lg text-left disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <h2 className="truncate text-xl font-semibold text-white">
+                        {selectedPlaylistDisplayName}
+                      </h2>
+                      <Pencil className="h-4 w-4 shrink-0 text-slate-500 transition group-hover:text-emerald-300" />
+                    </button>
+                  )}
+                  <p className="mt-1 text-xs text-slate-500">
+                    {selectedPlaylistRename
+                      ? `Nome atual: ${selectedPlaylist.name} · alteração pendente`
+                      : `${selectedPlaylist.trackIds.length} faixa(s) · clique no nome para editar`}
+                  </p>
+                </div>
+              </div>
+            )}
             {!connected ? (
               <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
                 <div className="w-56 mb-2">

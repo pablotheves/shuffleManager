@@ -108,6 +108,16 @@ export interface PendingPlaylistCreateItem {
   name: string;
 }
 
+export interface PendingPlaylistRenameItem {
+  id: string;
+  type: 'playlist_rename';
+  checked: boolean;
+  playlistId: string;
+  oldName: string;
+  newName: string;
+  trackIds: number[];
+}
+
 export interface PendingPlaylistDeleteItem {
   id: string;
   type: 'playlist_delete';
@@ -121,6 +131,7 @@ export type PendingSyncChange =
   | PendingAddItem
   | PendingDeleteItem
   | PendingPlaylistCreateItem
+  | PendingPlaylistRenameItem
   | PendingPlaylistDeleteItem;
 
 export interface SyncProgress {

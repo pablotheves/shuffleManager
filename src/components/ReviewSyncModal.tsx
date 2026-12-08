@@ -54,6 +54,9 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
   const playlistDeletesCount = pendingChanges.filter(
     (c) => c.checked && c.type === 'playlist_delete'
   ).length;
+  const playlistRenamesCount = pendingChanges.filter(
+    (c) => c.checked && c.type === 'playlist_rename'
+  ).length;
   const transcodeCount = pendingChanges.filter(
     (c) => c.checked && c.type === 'add' && c.needsTranscode
   ).length;
@@ -113,6 +116,11 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
             {playlistDeletesCount > 0 && (
               <span className="text-rose-300 font-medium">
                 -{playlistDeletesCount} playlists
+              </span>
+            )}
+            {playlistRenamesCount > 0 && (
+              <span className="text-amber-300 font-medium">
+                {playlistRenamesCount} renomeações
               </span>
             )}
           </div>
@@ -198,6 +206,21 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
                       <span className="text-sm font-medium text-slate-100">
                         Nova Playlist: {item.name}
                       </span>
+                    </div>
+                  </>
+                )}
+
+                {item.type === 'playlist_rename' && (
+                  <>
+                    <ListMusic className="w-4 h-4 text-amber-300 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-sm font-medium text-slate-100">
+                        Renomear playlist: {item.oldName}
+                      </span>
+                      <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-400">
+                        <ArrowRight className="h-3 w-3" />
+                        {item.newName}
+                      </p>
                     </div>
                   </>
                 )}

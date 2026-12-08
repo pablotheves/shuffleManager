@@ -218,6 +218,7 @@ export async function executeSync(
 
   const deletes = activeChanges.filter((c) => c.type === 'delete');
   const queuedPlaylistDeletes = activeChanges.filter((c) => c.type === 'playlist_delete');
+  const queuedPlaylistRenames = activeChanges.filter((c) => c.type === 'playlist_rename');
   const playlistDeletes = queuedPlaylistDeletes.map((change) => {
     const userPlaylists = currentPlaylists.filter((playlist) => !playlist.isMaster);
     const queuedTrackIds = Array.from(new Set(change.trackIds)).sort((a, b) => a - b);
@@ -259,6 +260,38 @@ export async function executeSync(
       trackIds: [...playlist.trackIds],
     };
   });
+  const playlistRenames = queuedPlaylistRenames.map((change) => {
+    const userPlaylists = currentPlaylists.filter((playlist) => !playlist.isMaster);
+    const queuedTrackIds = Array.from(new Set(change.trackIds)).sort((a, b) => a - b);
+    const matches = userPlaylists.filter((playlist) => {
+      const currentTrackIds = Array.from(new Set(playlist.trackIds)).sort((a, b) => a - b);
+      return (
+        playlist.id === change.playlistId &&
+        playlist.name === change.oldName &&
+        queuedTrackIds.length === currentTrackIds.length &&
+        queuedTrackIds.every((trackId, index) => trackId === currentTrackIds[index])
+      );
+    });
+    if (matches.length !== 1) {
+      throw new Error(
+        matches.length === 0
+          ? `A playlist "${change.oldName}" não existe mais ou foi alterada. Atualize a biblioteca.`
+          : `Não foi possível identificar exclusivamente a playlist "${change.oldName}".`
+      );
+    }
+
+    const newName = change.newName.trim();
+    if (!newName || newName.length > 100) {
+      throw new Error('O nome da playlist deve ter entre 1 e 100 caracteres.');
+    }
+    return {
+      ...change,
+      playlistId: matches[0].id,
+      oldName: matches[0].name,
+      newName,
+      trackIds: [...matches[0].trackIds],
+    };
+  });
   const tracksById = new Map(nextTracks.map((track) => [track.id, track]));
   const requestedTrackIds = new Set<number>(deletes.map((change) => change.trackId));
   for (const change of playlistDeletes) {
@@ -270,6 +303,43 @@ export async function executeSync(
 
   const playlistCreates = activeChanges.filter((c) => c.type === 'playlist_create');
   const adds = activeChanges.filter((c) => c.type === 'add');
+  const conflictingRenameDelete = playlistRenames.some((rename) =>
+    playlistDeletes.some(
+      (playlist) =>
+        getPlaylistDeleteKey({
+          id: playlist.playlistId,
+          name: playlist.name,
+          trackIds: playlist.trackIds,
+        }) ===
+        getPlaylistDeleteKey({
+          id: rename.playlistId,
+          name: rename.oldName,
+          trackIds: rename.trackIds,
+        })
+    )
+  );
+  const conflictingRename = playlistRenames.find((rename) => {
+    const renameKey = getPlaylistDeleteKey({
+      id: rename.playlistId,
+      name: rename.oldName,
+      trackIds: rename.trackIds,
+    });
+    return currentPlaylists.some(
+      (playlist) =>
+        !playlist.isMaster &&
+        getPlaylistDeleteKey(playlist) !== renameKey &&
+        playlist.name.toLowerCase() === rename.newName.toLowerCase()
+    );
+  });
+  const duplicateRenameName = playlistRenames.find((rename, index) =>
+    playlistRenames.some(
+      (other, otherIndex) =>
+        index !== otherIndex && other.newName.toLowerCase() === rename.newName.toLowerCase()
+    )
+  );
+  const renameCreateConflict = playlistCreates.find((playlist) =>
+    playlistRenames.some((rename) => rename.newName.toLowerCase() === playlist.name.toLowerCase())
+  );
   const deletedPlaylistNames = new Set(
     playlistDeletes.map((playlist) => playlist.name.toLowerCase())
   );
@@ -280,13 +350,24 @@ export async function executeSync(
   const conflictingCreate = playlistCreates.find((playlist) =>
     deletedPlaylistNames.has(playlist.name.toLowerCase())
   );
-  if (conflictingAdd || conflictingCreate) {
+  if (conflictingRenameDelete) {
+    throw new Error('Não é possível renomear e remover a mesma playlist na mesma sincronização.');
+  }
+  if (conflictingRename || duplicateRenameName) {
+    throw new Error('Já existe outra playlist com esse nome.');
+  }
+  if (conflictingAdd || conflictingCreate || renameCreateConflict) {
     throw new Error(
-      'Não é possível adicionar músicas ou recriar uma playlist que será removida na mesma sincronização.'
+      'Há alterações de playlist conflitantes na fila. Revise os nomes e as playlists selecionadas.'
     );
   }
   const totalSteps =
-    trackIdsToDelete.size + playlistDeletes.length + playlistCreates.length + adds.length + 1;
+    trackIdsToDelete.size +
+    playlistDeletes.length +
+    playlistRenames.length +
+    playlistCreates.length +
+    adds.length +
+    1;
 
   // 1. Delete selected tracks, including tracks contained in playlists being removed.
   const deletedIds = new Set<number>();
@@ -343,6 +424,27 @@ export async function executeSync(
   nextPlaylists = nextPlaylists.filter(
     (playlist) => playlist.isMaster || !deletedPlaylistKeys.has(getPlaylistDeleteKey(playlist))
   );
+  nextPlaylists = nextPlaylists.map((playlist) => {
+    if (playlist.isMaster) return playlist;
+    const rename = playlistRenames.find(
+      (change) =>
+        getPlaylistDeleteKey(playlist) ===
+        getPlaylistDeleteKey({
+          id: change.playlistId,
+          name: change.oldName,
+          trackIds: change.trackIds,
+        })
+    );
+    if (!rename) return playlist;
+    step++;
+    onProgress({
+      stage: 'preparing',
+      current: step,
+      total: totalSteps,
+      message: `Renomeando playlist para ${rename.newName}...`,
+    });
+    return { ...playlist, name: rename.newName };
+  });
   if (deletedIds.size > 0) {
     nextPlaylists = nextPlaylists.map((playlist) => ({
       ...playlist,
