@@ -39,7 +39,7 @@ function createWheelTexture(ringHex: string, iconHex: string): THREE.CanvasTextu
   // Outer ring
   ctx.beginPath();
   ctx.arc(cx, cy, 248, 0, Math.PI * 2);
-  ctx.arc(cx, cy, 112, 0, Math.PI * 2, true);
+  ctx.arc(cx, cy, 145, 0, Math.PI * 2, true);
   ctx.fillStyle = ringHex;
   ctx.fill();
 
@@ -136,45 +136,6 @@ function createCenterPlayTexture(bgHex: string, iconHex: string): THREE.CanvasTe
   return tex;
 }
 
-function createAppleLogoTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-
-  ctx.save();
-  ctx.translate(size / 2, size / 2 + 8);
-  ctx.scale(2.4, 2.4);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-
-  // Minimalist Apple silhouette
-  ctx.beginPath();
-  ctx.moveTo(0, -14);
-  ctx.bezierCurveTo(6, -18, 16, -16, 20, -9);
-  ctx.bezierCurveTo(13, -4, 14, 7, 22, 11);
-  ctx.bezierCurveTo(19, 19, 14, 26, 8, 26);
-  ctx.bezierCurveTo(4, 26, 2, 23, -1, 23);
-  ctx.bezierCurveTo(-4, 23, -6, 26, -10, 26);
-  ctx.bezierCurveTo(-16, 26, -22, 17, -22, 4);
-  ctx.bezierCurveTo(-22, -10, -13, -17, -5, -17);
-  ctx.bezierCurveTo(-2, -17, 0, -15, 0, -14);
-  ctx.fill();
-
-  // Leaf
-  ctx.beginPath();
-  ctx.moveTo(0, -17);
-  ctx.bezierCurveTo(0, -24, 6, -29, 12, -29);
-  ctx.bezierCurveTo(12, -22, 6, -17, 0, -17);
-  ctx.fill();
-
-  ctx.restore();
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 export const Ipod3D: React.FC<Ipod3DProps> = ({
   colorId,
   isPlaying = false,
@@ -187,7 +148,9 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
   const centerMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const ledMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const isPlayingRef = useRef(isPlaying);
+  const connectedRef = useRef(connected);
   isPlayingRef.current = isPlaying;
+  connectedRef.current = connected;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -235,10 +198,10 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
     });
     bodyMatRef.current = bodyMat;
 
-    // 1. Main body: 4th Gen Shuffle is slightly wider than tall (31.6mm x 29.0mm)
+    // Front shell follows the compact, nearly square shape in the reference image.
     const bodyW = 2.36;
     const bodyH = 2.16;
-    const bodyShape = createRoundedRectShape(bodyW, bodyH, 0.14);
+    const bodyShape = createRoundedRectShape(bodyW, bodyH, 0.08);
     const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
       depth: 0.22,
       bevelEnabled: true,
@@ -251,7 +214,7 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
     const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
     ipodGroup.add(bodyMesh);
 
-    // 2. Front Click Wheel disc with CanvasTexture (+, -, |<<, >>|)
+    // Front click wheel with the large center button and controls from the reference.
     const wheelTex = createWheelTexture(colorOption.wheelRingHex, colorOption.iconColor);
     const wheelMat = new THREE.MeshStandardMaterial({
       map: wheelTex,
@@ -261,16 +224,14 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
     });
     wheelMatRef.current = wheelMat;
 
-    const wheelDisc = new THREE.Mesh(new THREE.CircleGeometry(0.84, 64), wheelMat);
+    const wheelDisc = new THREE.Mesh(new THREE.CircleGeometry(0.93, 64), wheelMat);
     wheelDisc.position.set(0, 0, 0.148);
     ipodGroup.add(wheelDisc);
 
-    // 3. Center Play/Pause Button (same anodized body color + Play/Pause icon)
+    // Center Play/Pause button in the shell color.
     const centerTex = createCenterPlayTexture(
       colorOption.hex,
-      colorOption.wheelRingHex === '#ffffff' || colorOption.wheelRingHex === '#f8fafc'
-        ? '#ffffff'
-        : colorOption.iconColor
+      colorOption.iconColor
     );
     const centerMat = new THREE.MeshStandardMaterial({
       map: centerTex,
@@ -279,69 +240,24 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
     });
     centerMatRef.current = centerMat;
 
-    const centerBtn = new THREE.Mesh(new THREE.CircleGeometry(0.37, 48), centerMat);
+    const centerBtn = new THREE.Mesh(new THREE.CircleGeometry(0.54, 48), centerMat);
     centerBtn.position.set(0, 0, 0.151);
     ipodGroup.add(centerBtn);
 
-    // 4. Back Clip (same anodized color as body!) + Side Hinge + Apple Logo
-    const clipShape = createRoundedRectShape(2.05, 1.98, 0.14);
-    const clipGeo = new THREE.ExtrudeGeometry(clipShape, {
-      depth: 0.07,
-      bevelEnabled: true,
-      bevelSegments: 4,
-      steps: 1,
-      bevelSize: 0.025,
-      bevelThickness: 0.025,
-    });
-    clipGeo.center();
-    const clipMesh = new THREE.Mesh(clipGeo, bodyMat);
-    clipMesh.position.set(-0.08, 0, -0.26);
-    clipMesh.rotation.y = -0.04; // Slight realistic clip angle
-    ipodGroup.add(clipMesh);
-
-    // Side Hinge connecting body and clip on the right side
-    const hingeGeo = new THREE.CylinderGeometry(0.16, 0.16, 1.98, 24);
-    const hingeMesh = new THREE.Mesh(hingeGeo, bodyMat);
-    hingeMesh.position.set(1.02, 0, -0.14);
-    ipodGroup.add(hingeMesh);
-
-    // Apple logo on back of clip
-    const appleTex = createAppleLogoTexture();
-    const appleMat = new THREE.MeshBasicMaterial({
-      map: appleTex,
-      transparent: true,
-    });
-    const applePlane = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), appleMat);
-    applePlane.position.set(-0.08, 0.02, -0.322);
-    applePlane.rotation.y = Math.PI - 0.04;
-    ipodGroup.add(applePlane);
-
-    // 5. Top Controls (3.5mm jack, VoiceOver button, 3-position Shuffle switch, LED)
+    // Small chrome controls visible along the top edge of the reference device.
     const chromeMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       metalness: 0.9,
       roughness: 0.15,
     });
-    const darkMat = new THREE.MeshStandardMaterial({
-      color: 0x090b0e,
-      roughness: 0.7,
-    });
-
-    const jackRing = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 24), chromeMat);
-    jackRing.position.set(-0.72, 1.11, 0);
-    ipodGroup.add(jackRing);
-
-    const jackHole = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.036, 24), darkMat);
-    jackHole.position.set(-0.72, 1.11, 0);
-    ipodGroup.add(jackHole);
-
-    const voBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.04, 20), chromeMat);
-    voBtn.position.set(-0.22, 1.11, 0);
-    ipodGroup.add(voBtn);
-
-    const switchSlider = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.1), chromeMat);
-    switchSlider.position.set(0.45, 1.12, 0);
-    ipodGroup.add(switchSlider);
+    for (const x of [-0.38, 0.38]) {
+      const topControl = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.055, 0.11, 20),
+        chromeMat
+      );
+      topControl.position.set(x, 1.08, 0);
+      ipodGroup.add(topControl);
+    }
 
     const ledMat = new THREE.MeshStandardMaterial({
       color: connected ? 0x10b981 : 0x475569,
@@ -357,8 +273,8 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
     let isDragging = false;
     let prevX = 0;
     let prevY = 0;
-    let targetRotY = -0.35;
-    let targetRotX = 0.12;
+    let targetRotY = -0.08;
+    let targetRotX = 0.03;
 
     const onPointerDown = (e: PointerEvent) => {
       isDragging = true;
@@ -387,10 +303,18 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
 
     let animId = 0;
     const clock = new THREE.Clock();
+    let wasConnected = connected;
+    let connectionAnimationStart = connected ? 0 : -Infinity;
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
+      if (connectedRef.current && !wasConnected) {
+        connectionAnimationStart = t;
+      }
+      wasConnected = connectedRef.current;
+      const connectionProgress = Math.min((t - connectionAnimationStart) / 0.85, 1);
+      const connectionBounce = Math.sin(Math.PI * connectionProgress);
 
       if (!isDragging) {
         const speed = isPlayingRef.current ? 0.5 : 0.2;
@@ -399,7 +323,9 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
 
       ipodGroup.rotation.y += (targetRotY - ipodGroup.rotation.y) * 0.08;
       ipodGroup.rotation.x += (targetRotX - ipodGroup.rotation.x) * 0.08;
-      ipodGroup.position.y = Math.sin(t * 1.6) * 0.05;
+      ipodGroup.rotation.z = Math.sin(connectionProgress * Math.PI * 2) * 0.025 * connectionBounce;
+      ipodGroup.scale.setScalar(1 + connectionBounce * 0.1);
+      ipodGroup.position.y = Math.sin(t * 1.6) * 0.05 + connectionBounce * 0.18;
 
       renderer.render(scene, camera);
     };
@@ -449,7 +375,7 @@ export const Ipod3D: React.FC<Ipod3DProps> = ({
       const oldMap = centerMatRef.current.map;
       centerMatRef.current.map = createCenterPlayTexture(
         opt.hex,
-        opt.wheelRingHex === '#f8fafc' ? '#ffffff' : opt.iconColor
+        opt.iconColor
       );
       centerMatRef.current.metalness = opt.metalness;
       centerMatRef.current.roughness = opt.roughness;

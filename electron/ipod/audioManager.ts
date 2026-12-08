@@ -23,6 +23,16 @@ if (ffmpegStatic) {
 const NATIVE_EXTS = new Set(['.mp3', '.m4a', '.aac', '.wav', '.aiff', '.aif']);
 const TRANSCODE_EXTS = new Set(['.flac', '.ogg', '.opus', '.wma', '.webm', '.mp4', '.m4b']);
 
+function getPlaylistDeleteKey(
+  playlist: Pick<IpodPlaylist, 'id' | 'name' | 'trackIds'>
+): string {
+  return JSON.stringify([
+    playlist.id,
+    playlist.name,
+    Array.from(new Set(playlist.trackIds)).sort((a, b) => a - b),
+  ]);
+}
+
 export interface InspectResult {
   items: PendingAddItem[];
   rejectedFiles: string[];
@@ -186,7 +196,6 @@ export async function executeSync(
   onProgress: (p: SyncProgress) => void
 ): Promise<{ tracks: IpodTrack[]; playlists: IpodPlaylist[] }> {
   const activeChanges = pendingChanges.filter((c) => c.checked);
-  const totalSteps = activeChanges.length + 1; // +1 for writing DB
   let step = 0;
 
   let nextTracks = [...currentTracks];
@@ -207,42 +216,141 @@ export async function executeSync(
 
   let maxTrackId = nextTracks.reduce((max, t) => Math.max(max, t.id), 1000);
 
-  // 1. Handle Deletions
   const deletes = activeChanges.filter((c) => c.type === 'delete');
+  const queuedPlaylistDeletes = activeChanges.filter((c) => c.type === 'playlist_delete');
+  const playlistDeletes = queuedPlaylistDeletes.map((change) => {
+    const userPlaylists = currentPlaylists.filter((playlist) => !playlist.isMaster);
+    const queuedTrackIds = Array.from(new Set(change.trackIds)).sort((a, b) => a - b);
+    const hasSameTracks = (playlist: IpodPlaylist) => {
+      const currentTrackIds = Array.from(new Set(playlist.trackIds)).sort((a, b) => a - b);
+      return (
+        queuedTrackIds.length === currentTrackIds.length &&
+        queuedTrackIds.every((trackId, index) => trackId === currentTrackIds[index])
+      );
+    };
+    const playlist =
+      userPlaylists.find(
+        (candidate) =>
+          candidate.id === change.playlistId &&
+          candidate.name === change.name &&
+          hasSameTracks(candidate)
+      ) ||
+      userPlaylists.find(
+        (candidate) => candidate.name === change.name && hasSameTracks(candidate)
+      ) ||
+      userPlaylists.find(
+        (candidate) => candidate.id === change.playlistId && candidate.name === change.name
+      ) ||
+      userPlaylists.find((candidate) => candidate.name === change.name);
+    if (!playlist) {
+      throw new Error(
+        `A playlist "${change.name}" não existe mais no iPod. Atualize a biblioteca.`
+      );
+    }
+    if (!hasSameTracks(playlist)) {
+      throw new Error(
+        `O conteúdo da playlist "${playlist.name}" mudou. Cancele a remoção e revise novamente.`
+      );
+    }
+    return {
+      ...change,
+      playlistId: playlist.id,
+      name: playlist.name,
+      trackIds: [...playlist.trackIds],
+    };
+  });
+  const tracksById = new Map(nextTracks.map((track) => [track.id, track]));
+  const requestedTrackIds = new Set<number>(deletes.map((change) => change.trackId));
+  for (const change of playlistDeletes) {
+    for (const trackId of change.trackIds) requestedTrackIds.add(trackId);
+  }
+  const trackIdsToDelete = new Set(
+    Array.from(requestedTrackIds).filter((trackId) => tracksById.has(trackId))
+  );
+
+  const playlistCreates = activeChanges.filter((c) => c.type === 'playlist_create');
+  const adds = activeChanges.filter((c) => c.type === 'add');
+  const deletedPlaylistNames = new Set(
+    playlistDeletes.map((playlist) => playlist.name.toLowerCase())
+  );
+  const conflictingAdd = adds.find(
+    (add) =>
+      add.targetPlaylistName && deletedPlaylistNames.has(add.targetPlaylistName.toLowerCase())
+  );
+  const conflictingCreate = playlistCreates.find((playlist) =>
+    deletedPlaylistNames.has(playlist.name.toLowerCase())
+  );
+  if (conflictingAdd || conflictingCreate) {
+    throw new Error(
+      'Não é possível adicionar músicas ou recriar uma playlist que será removida na mesma sincronização.'
+    );
+  }
+  const totalSteps =
+    trackIdsToDelete.size + playlistDeletes.length + playlistCreates.length + adds.length + 1;
+
+  // 1. Delete selected tracks, including tracks contained in playlists being removed.
   const deletedIds = new Set<number>();
 
-  for (const del of deletes) {
+  for (const trackId of trackIdsToDelete) {
+    const track = tracksById.get(trackId);
+    if (!track) continue;
     step++;
     onProgress({
       stage: 'deleting',
       current: step,
       total: totalSteps,
-      message: `Removendo ${del.title}...`,
+      message: `Removendo ${track.title}...`,
     });
 
-    const track = nextTracks.find((t) => t.id === del.trackId);
-    if (track) {
-      try {
-        if (fs.existsSync(track.fullPath)) {
-          fs.unlinkSync(track.fullPath);
-        }
-      } catch {
-        // Ignore if file already missing
+    try {
+      fs.unlinkSync(track.fullPath);
+    } catch (error) {
+      if (
+        typeof error !== 'object' ||
+        error === null ||
+        !('code' in error) ||
+        error.code !== 'ENOENT'
+      ) {
+        throw error;
       }
-      deletedIds.add(track.id);
     }
+    deletedIds.add(track.id);
   }
 
   if (deletedIds.size > 0) {
     nextTracks = nextTracks.filter((t) => !deletedIds.has(t.id));
-    nextPlaylists = nextPlaylists.map((pl) => ({
-      ...pl,
-      trackIds: pl.trackIds.filter((id) => !deletedIds.has(id)),
+  }
+
+  // 2. Remove selected playlists before updating remaining playlist track lists.
+  const deletedPlaylistKeys = new Set(
+    playlistDeletes.map((change) =>
+      getPlaylistDeleteKey({
+        id: change.playlistId,
+        name: change.name,
+        trackIds: change.trackIds,
+      })
+    )
+  );
+  for (const playlist of playlistDeletes) {
+    step++;
+    onProgress({
+      stage: 'deleting',
+      current: step,
+      total: totalSteps,
+      message: `Removendo playlist ${playlist.name}...`,
+    });
+  }
+  nextPlaylists = nextPlaylists.filter(
+    (playlist) => playlist.isMaster || !deletedPlaylistKeys.has(getPlaylistDeleteKey(playlist))
+  );
+  if (deletedIds.size > 0) {
+    nextPlaylists = nextPlaylists.map((playlist) => ({
+      ...playlist,
+      trackIds: playlist.trackIds.filter((id) => !deletedIds.has(id)),
     }));
   }
 
-  // 2. Handle Playlist Creations
-  const playlistCreates = activeChanges.filter((c) => c.type === 'playlist_create');
+  // 3. Handle Playlist Creations
   for (const pc of playlistCreates) {
     step++;
     onProgress({
@@ -261,8 +369,7 @@ export async function executeSync(
     }
   }
 
-  // 3. Handle Additions (with optional Transcoding)
-  const adds = activeChanges.filter((c) => c.type === 'add');
+  // 4. Handle Additions (with optional Transcoding)
   const tempFiles: string[] = [];
 
   try {

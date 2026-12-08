@@ -54,3 +54,346 @@
 .titlebar-no-drag {
   -webkit-app-region: no-drag;
 }
+
+.connection-confirmation {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+  color: #a7f3d0;
+  font-size: 10px;
+  font-weight: 600;
+  animation: device-connected-pop 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.connection-celebration {
+  position: absolute;
+  z-index: 35;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.connection-celebration-backdrop {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 48%, rgba(16, 185, 129, 0.16), transparent 55%),
+    rgba(4, 8, 12, 0.62);
+  backdrop-filter: blur(5px);
+  animation: connection-backdrop-in 2600ms ease both;
+}
+
+.connection-celebration-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  width: min(510px, 100%);
+  min-height: 220px;
+  padding: 24px 28px;
+  overflow: hidden;
+  border: 1px solid rgba(110, 231, 183, 0.35);
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse at 20% 50%, rgba(16, 185, 129, 0.12), transparent 55%),
+    linear-gradient(145deg, rgba(20, 27, 34, 0.98), rgba(11, 14, 20, 0.98));
+  box-shadow:
+    0 30px 90px rgba(0, 0, 0, 0.58),
+    0 0 55px rgba(16, 185, 129, 0.15),
+    inset 0 1px rgba(255, 255, 255, 0.08);
+  animation: connection-card-entrance 2600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.connection-device-scene {
+  position: relative;
+  display: flex;
+  width: 176px;
+  height: 176px;
+  flex: 0 0 176px;
+  align-items: center;
+  justify-content: center;
+  animation: connection-device-float 1800ms ease-in-out 500ms infinite;
+}
+
+.connection-orbit {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.connection-orbit-outer {
+  width: 164px;
+  height: 164px;
+  border-style: dashed;
+  animation: connection-orbit-spin 12s linear infinite;
+}
+
+.connection-orbit-inner {
+  width: 132px;
+  height: 132px;
+  border-color: rgba(103, 232, 249, 0.28);
+  animation: connection-orbit-spin 8s linear infinite reverse;
+}
+
+.connection-check-badge {
+  position: absolute;
+  top: 14px;
+  right: 2px;
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border: 1px solid rgba(167, 243, 208, 0.8);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #34d399, #059669);
+  color: #042f2e;
+  box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.12), 0 0 28px rgba(52, 211, 153, 0.5);
+  animation: connection-check-pop 600ms cubic-bezier(0.2, 1.6, 0.4, 1) 350ms both;
+}
+
+.connection-celebration-copy {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.connection-celebration-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #6ee7b7;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.connection-celebration-kicker span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.9);
+  animation: connection-status-pulse 1.2s ease-in-out infinite;
+}
+
+.connection-celebration-copy h2 {
+  margin-top: 9px;
+  color: #f8fafc;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+.connection-celebration-copy p {
+  margin-top: 5px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.connection-device-details {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 220px;
+  margin-top: 16px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-size: 11px;
+}
+
+.connection-celebration-progress {
+  position: absolute;
+  right: 20px;
+  bottom: 0;
+  left: 20px;
+  height: 2px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.connection-celebration-progress::after {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #34d399, #67e8f9);
+  content: "";
+  transform-origin: left;
+  animation: connection-progress-drain 2600ms linear both;
+}
+
+@keyframes connection-backdrop-in {
+  0%, 88%, 100% { opacity: 0; }
+  12%, 78% { opacity: 1; }
+}
+
+@keyframes connection-card-entrance {
+  0% { opacity: 0; transform: translateY(26px) scale(0.88); }
+  16%, 78% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(-10px) scale(0.97); }
+}
+
+@keyframes connection-device-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes connection-orbit-spin {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes connection-check-pop {
+  0% { opacity: 0; transform: scale(0.25) rotate(-35deg); }
+  75% { opacity: 1; transform: scale(1.16) rotate(5deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+@keyframes connection-status-pulse {
+  50% { opacity: 0.45; transform: scale(0.72); }
+}
+
+@keyframes connection-progress-drain {
+  to { transform: scaleX(0); }
+}
+
+@keyframes device-connected-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.65) translateY(3px);
+    filter: drop-shadow(0 0 0 rgba(52, 211, 153, 0));
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.08) translateY(0);
+    filter: drop-shadow(0 0 8px rgba(52, 211, 153, 0.85));
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(52, 211, 153, 0));
+  }
+}
+
+.album-carousel-stage {
+  position: relative;
+  width: min(100%, 820px);
+  height: 350px;
+  perspective: 1100px;
+  transform-style: preserve-3d;
+  touch-action: pan-y;
+  cursor: grab;
+  user-select: none;
+}
+
+.album-carousel-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.album-carousel-card {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 220px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(30, 34, 44, 0.98), rgba(15, 17, 24, 0.98));
+  text-align: left;
+  transform-style: preserve-3d;
+  transform-origin: center center;
+  transition:
+    transform 500ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 350ms ease,
+    border-color 200ms ease,
+    box-shadow 300ms ease;
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.36);
+  backface-visibility: hidden;
+}
+
+.album-carousel-card.is-active {
+  border-color: rgba(52, 211, 153, 0.42);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 28px rgba(16, 185, 129, 0.1);
+}
+
+.album-carousel-card:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.album-carousel-art {
+  display: flex;
+  aspect-ratio: 1;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #1e293b, #0f172a);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.album-carousel-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.album-carousel-caption {
+  padding: 12px 3px 4px;
+}
+
+@media (max-width: 640px) {
+  .album-carousel-stage {
+    height: 310px;
+  }
+
+  .album-carousel-card {
+    width: 184px;
+  }
+
+  .connection-celebration-card {
+    flex-direction: column;
+    gap: 4px;
+    padding: 20px 24px 24px;
+    text-align: center;
+  }
+
+  .connection-device-scene {
+    width: 154px;
+    height: 154px;
+    flex-basis: 154px;
+  }
+
+  .connection-device-scene > div:first-child {
+    width: 146px;
+    height: 146px;
+  }
+
+  .connection-orbit-inner {
+    width: 118px;
+    height: 118px;
+  }
+
+  .connection-check-badge {
+    top: 10px;
+    right: -2px;
+    width: 42px;
+    height: 42px;
+  }
+
+  .connection-device-details {
+    justify-content: center;
+    margin-right: auto;
+    margin-left: auto;
+  }
+}

@@ -9,6 +9,7 @@ import {
   X,
   ArrowRight,
   Cpu,
+  AlertCircle,
 } from 'lucide-react';
 import { PendingSyncChange, SyncProgress } from '../types';
 
@@ -17,6 +18,7 @@ interface ReviewSyncModalProps {
   pendingChanges: PendingSyncChange[];
   isSyncing: boolean;
   syncProgress: SyncProgress | null;
+  syncError: string | null;
   onToggleItem: (id: string) => void;
   onToggleAll: (checked: boolean) => void;
   onRemoveItem: (id: string) => void;
@@ -35,6 +37,7 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
   pendingChanges,
   isSyncing,
   syncProgress,
+  syncError,
   onToggleItem,
   onToggleAll,
   onRemoveItem,
@@ -48,6 +51,9 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
 
   const addsCount = pendingChanges.filter((c) => c.checked && c.type === 'add').length;
   const deletesCount = pendingChanges.filter((c) => c.checked && c.type === 'delete').length;
+  const playlistDeletesCount = pendingChanges.filter(
+    (c) => c.checked && c.type === 'playlist_delete'
+  ).length;
   const transcodeCount = pendingChanges.filter(
     (c) => c.checked && c.type === 'add' && c.needsTranscode
   ).length;
@@ -103,7 +109,12 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
                 {transcodeCount} transcoding
               </span>
             )}
-            <span className="text-rose-400 font-medium">-{deletesCount} remoções</span>
+            <span className="text-rose-400 font-medium">-{deletesCount} faixas</span>
+            {playlistDeletesCount > 0 && (
+              <span className="text-rose-300 font-medium">
+                -{playlistDeletesCount} playlists
+              </span>
+            )}
           </div>
         </div>
 
@@ -191,6 +202,21 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
                   </>
                 )}
 
+                {item.type === 'playlist_delete' && (
+                  <>
+                    <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-sm font-medium text-rose-200">
+                        Remover playlist: {item.name}
+                      </span>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        {item.trackIds.length} faixa(s) serão apagadas do iPod e removidas de
+                        outras playlists que as contenham
+                      </p>
+                    </div>
+                  </>
+                )}
+
                 {!isSyncing && (
                   <button
                     onClick={() => onRemoveItem(item.id)}
@@ -204,6 +230,16 @@ export const ReviewSyncModal: React.FC<ReviewSyncModalProps> = ({
             ))
           )}
         </div>
+
+        {syncError && (
+          <div
+            role="alert"
+            className="mx-4 mt-4 flex items-start gap-2 rounded-xl border border-rose-400/25 bg-rose-400/10 px-4 py-3 text-xs text-rose-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
+            <span>{syncError}</span>
+          </div>
+        )}
 
         {/* Progress Bar when syncing */}
         {isSyncing && syncProgress && (

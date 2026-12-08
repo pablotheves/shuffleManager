@@ -5,7 +5,8 @@ export type IpodColorId =
   | 'pink'
   | 'purple'
   | 'silver'
-  | 'slate';
+  | 'slate'
+  | 'red';
 
 export interface IpodColorOption {
   id: IpodColorId;
@@ -18,13 +19,14 @@ export interface IpodColorOption {
 }
 
 export const IPOD_COLORS: IpodColorOption[] = [
-  { id: 'blue', name: 'Blue', hex: '#14a6d8', metalness: 0.65, roughness: 0.32, wheelRingHex: '#f8fafc', iconColor: '#94a3b8' },
-  { id: 'green', name: 'Green', hex: '#4ebe7a', metalness: 0.65, roughness: 0.32, wheelRingHex: '#f8fafc', iconColor: '#94a3b8' },
-  { id: 'yellow', name: 'Yellow', hex: '#d8db48', metalness: 0.62, roughness: 0.32, wheelRingHex: '#f8fafc', iconColor: '#94a3b8' },
-  { id: 'pink', name: 'Pink', hex: '#f16a6b', metalness: 0.65, roughness: 0.32, wheelRingHex: '#f8fafc', iconColor: '#94a3b8' },
-  { id: 'purple', name: 'Purple', hex: '#c082c3', metalness: 0.65, roughness: 0.32, wheelRingHex: '#f8fafc', iconColor: '#94a3b8' },
-  { id: 'silver', name: 'Silver', hex: '#cfd3d6', metalness: 0.78, roughness: 0.28, wheelRingHex: '#121417', iconColor: '#ffffff' },
-  { id: 'slate', name: 'Slate', hex: '#282d38', metalness: 0.62, roughness: 0.38, wheelRingHex: '#0d0f13', iconColor: '#ffffff' },
+  { id: 'pink', name: 'Pink', hex: '#F06292', metalness: 0.65, roughness: 0.32, wheelRingHex: '#F5F5F7', iconColor: '#9E9E9E' },
+  { id: 'yellow', name: 'Yellow', hex: '#FDD835', metalness: 0.62, roughness: 0.32, wheelRingHex: '#F5F5F7', iconColor: '#9E9E9E' },
+  { id: 'blue', name: 'Blue', hex: '#29B6F6', metalness: 0.65, roughness: 0.32, wheelRingHex: '#F5F5F7', iconColor: '#9E9E9E' },
+  { id: 'green', name: 'Green', hex: '#8BC34A', metalness: 0.65, roughness: 0.32, wheelRingHex: '#F5F5F7', iconColor: '#9E9E9E' },
+  { id: 'purple', name: 'Purple', hex: '#9575CD', metalness: 0.65, roughness: 0.32, wheelRingHex: '#F5F5F7', iconColor: '#9E9E9E' },
+  { id: 'silver', name: 'Silver', hex: '#E0E0E2', metalness: 0.78, roughness: 0.28, wheelRingHex: '#1C1C1E', iconColor: '#F5F5F7' },
+  { id: 'slate', name: 'Slate', hex: '#37393E', metalness: 0.62, roughness: 0.38, wheelRingHex: '#1C1C1E', iconColor: '#F5F5F7' },
+  { id: 'red', name: '(PRODUCT)RED', hex: '#D32F2F', metalness: 0.65, roughness: 0.32, wheelRingHex: '#F5F5F7', iconColor: '#9E9E9E' },
 ];
 
 export interface IpodTrack {
@@ -106,10 +108,20 @@ export interface PendingPlaylistCreateItem {
   name: string;
 }
 
+export interface PendingPlaylistDeleteItem {
+  id: string;
+  type: 'playlist_delete';
+  checked: boolean;
+  playlistId: string;
+  name: string;
+  trackIds: number[];
+}
+
 export type PendingSyncChange =
   | PendingAddItem
   | PendingDeleteItem
-  | PendingPlaylistCreateItem;
+  | PendingPlaylistCreateItem
+  | PendingPlaylistDeleteItem;
 
 export interface SyncProgress {
   stage: 'preparing' | 'transcoding' | 'copying' | 'deleting' | 'database' | 'done' | 'error';
@@ -131,6 +143,37 @@ declare global {
       inspectPaths: (paths: string[]) => Promise<{ items: PendingAddItem[]; rejectedFiles: string[] }>;
       getPathForFile: (file: File) => string;
       getTrackArtwork: (fullPath: string) => Promise<string | undefined>;
+      getAlbumArtwork: (album: string, artist: string) => Promise<string | undefined>;
+      saveAlbumArtwork: (
+        album: string,
+        artist: string,
+        source: string
+      ) => Promise<{ success: boolean; error?: string }>;
+      searchAlbumArtworkSuggestions: (
+        album: string,
+        artist: string
+      ) => Promise<{
+        success: boolean;
+        suggestions: { title: string; artist: string; artworkUrl: string; year?: string }[];
+        error?: string;
+      }>;
+      getAlbumRecommendations: (
+        seedAlbums: { title: string; artist: string }[],
+        ownedAlbums: { title: string; artist: string }[]
+      ) => Promise<{
+        success: boolean;
+        suggestions: {
+          id: number;
+          title: string;
+          artist: string;
+          coverUrl: string;
+          url: string;
+          year?: string;
+          basedOn: string;
+        }[];
+        error?: string;
+      }>;
+      openDeezerAlbum: (url: string) => Promise<{ success: boolean; error?: string }>;
       executeSync: (
         pendingChanges: PendingSyncChange[]
       ) => Promise<{ success: boolean; database?: IpodDatabase; error?: string }>;

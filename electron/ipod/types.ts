@@ -88,10 +88,20 @@ export interface PendingPlaylistCreateItem {
   name: string;
 }
 
+export interface PendingPlaylistDeleteItem {
+  id: string;
+  type: 'playlist_delete';
+  checked: boolean;
+  playlistId: string;
+  name: string;
+  trackIds: number[];
+}
+
 export type PendingSyncChange =
   | PendingAddItem
   | PendingDeleteItem
-  | PendingPlaylistCreateItem;
+  | PendingPlaylistCreateItem
+  | PendingPlaylistDeleteItem;
 
 export interface SyncProgress {
   stage: 'preparing' | 'transcoding' | 'copying' | 'deleting' | 'database' | 'done' | 'error';

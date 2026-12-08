@@ -20,14 +20,23 @@ import {
   AlertCircle,
   CheckCircle2,
   Sparkles,
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  Bell,
+  Pencil,
+  X,
 } from 'lucide-react';
 import { Ipod3D } from './components/Ipod3D';
 import { TiltCard } from './components/TiltCard';
+import { AlbumArtworkEditorModal } from './components/AlbumArtworkEditorModal';
+import { AlbumRecommendationsModal } from './components/AlbumRecommendationsModal';
 import { ReviewSyncModal } from './components/ReviewSyncModal';
 import {
   IPOD_COLORS,
   IpodColorId,
   IpodDatabase,
+  IpodPlaylist,
   IpodTrack,
   PendingSyncChange,
   SyncProgress,
@@ -48,15 +57,56 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function getIpodColorStorageKey(deviceName: string): string {
+  return `shuffle-manager:ipod-color:${deviceName.trim().toLowerCase()}`;
+}
+
+function isIpodColorId(value: string | null): value is IpodColorId {
+  return IPOD_COLORS.some((color) => color.id === value);
+}
+
+function normalizeMetadataText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function getPlaylistDeleteKey(
+  playlist:
+    | Pick<IpodPlaylist, 'id' | 'name' | 'trackIds'>
+    | { playlistId: string; name: string; trackIds: number[] }
+): string {
+  return JSON.stringify([
+    'playlistId' in playlist ? playlist.playlistId : playlist.id,
+    playlist.name,
+    Array.from(new Set(playlist.trackIds)).sort((a, b) => a - b),
+  ]);
+}
+
 export function App() {
   const [connected, setConnected] = useState(false);
   const [justConnected, setJustConnected] = useState(false);
   const [database, setDatabase] = useState<IpodDatabase | null>(null);
   const [ipodColor, setIpodColor] = useState<IpodColorId>('slate');
 
-  const [activeView, setActiveView] = useState<'tracks' | 'albums' | string>('tracks');
+  const [activeView, setActiveView] = useState<'tracks' | 'albums' | 'playlist'>('tracks');
+  const [selectedAlbumKey, setSelectedAlbumKey] = useState<string | null>(null);
+  const [albumCarouselIndex, setAlbumCarouselIndex] = useState(0);
+  const [selectedPlaylistIndex, setSelectedPlaylistIndex] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const albumSwipeStartX = useRef<number | null>(null);
+  const albumDragRef = useRef<{
+    startX: number;
+    lastSteps: number;
+    moved: boolean;
+    captureTarget: HTMLElement;
+  } | null>(null);
+  const suppressAlbumClickRef = useRef(false);
+  const [isDraggingCarousel, setIsDraggingCarousel] = useState(false);
 
   // Audio player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -66,12 +116,18 @@ export function App() {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
   const [artworkCache, setArtworkCache] = useState<Record<number, string>>({});
+  const [customArtworkCache, setCustomArtworkCache] = useState<Record<string, string>>({});
+  const [isAlbumArtworkEditorOpen, setIsAlbumArtworkEditorOpen] = useState(false);
+  const [isAlbumRecommendationsOpen, setIsAlbumRecommendationsOpen] = useState(false);
 
   // Sync queue & modal
   const [pendingChanges, setPendingChanges] = useState<PendingSyncChange[]>([]);
   const [isReviewOpen, setIsReviewOpen] = useState(false);
+  const [isDuplicateReviewOpen, setIsDuplicateReviewOpen] = useState(false);
+  const [isStorageDetailsOpen, setIsStorageDetailsOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Toast / Feedback
   const [toast, setToast] = useState<{ type: 'info' | 'success' | 'warn'; text: string } | null>(
@@ -89,6 +145,30 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    const deviceName = database?.deviceName.trim();
+    if (!deviceName) return;
+
+    try {
+      const savedColor = localStorage.getItem(getIpodColorStorageKey(deviceName));
+      setIpodColor(isIpodColorId(savedColor) ? savedColor : 'slate');
+    } catch {
+      showToast('warn', 'Não foi possível carregar a cor salva deste iPod.');
+    }
+  }, [database?.deviceName]);
+
+  const handleIpodColorChange = (colorId: IpodColorId) => {
+    setIpodColor(colorId);
+    const deviceName = database?.deviceName.trim();
+    if (!deviceName) return;
+
+    try {
+      localStorage.setItem(getIpodColorStorageKey(deviceName), colorId);
+    } catch {
+      showToast('warn', `Não foi possível salvar a cor para ${deviceName}.`);
+    }
+  };
+
   // Handle connection status updates & trigger 480ms lightning bolt micro-interaction
   const applyStatus = (payload: { connected: boolean; database: IpodDatabase | null }) => {
     const wasConnected = prevConnectedRef.current;
@@ -98,12 +178,14 @@ export function App() {
 
     if (!wasConnected && payload.connected) {
       setJustConnected(true);
-      setTimeout(() => setJustConnected(false), 600);
+      setTimeout(() => setJustConnected(false), 2600);
       if (payload.database && payload.database.syncedPlayCountsCount > 0) {
         showToast(
           'success',
           `${payload.database.syncedPlayCountsCount} reproduções sincronizadas do iPod para o computador!`
         );
+      } else {
+        showToast('success', 'iPod conectado com sucesso!');
       }
     }
     if (!payload.connected) {
@@ -124,44 +206,117 @@ export function App() {
     };
   }, []);
 
-  // Load album artwork lazily for all unique albums in the database + current track
   useEffect(() => {
-    if (!database || database.tracks.length === 0) return;
+    if (!database) {
+      setCustomArtworkCache({});
+      return;
+    }
+
+    let cancelled = false;
+    const albumsByKey = new Map<string, { album: string; artist: string }>();
+    for (const track of database.tracks) {
+      const album = track.album || 'Unknown Album';
+      const artist = track.artist || 'Unknown Artist';
+      const key = `${album}::${artist}`;
+      if (!albumsByKey.has(key)) {
+        albumsByKey.set(key, { album, artist });
+      }
+    }
+
+    Promise.all(
+      Array.from(albumsByKey.entries()).map(async ([key, album]) => [
+        key,
+        await window.shuffleApi.getAlbumArtwork(album.album, album.artist),
+      ] as const)
+    )
+      .then((entries) => {
+        if (cancelled) return;
+        const savedArtwork = Object.fromEntries(
+          entries.filter((entry): entry is [string, string] => Boolean(entry[1]))
+        );
+        setCustomArtworkCache((previous) => ({ ...savedArtwork, ...previous }));
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          showToast(
+            'warn',
+            error instanceof Error ? error.message : 'Falha ao carregar capas personalizadas.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [database]);
+
+  // Load embedded artwork lazily for all unique albums in the database.
+  useEffect(() => {
+    if (!database || database.tracks.length === 0) {
+      return;
+    }
     let cancelled = false;
 
     const loadAlbumArtworks = async () => {
-      const seenAlbums = new Set<string>();
+      const tracksByAlbum = new Map<string, IpodTrack[]>();
       for (const track of database.tracks) {
+        const albumKey = `${track.album || 'Unknown Album'}::${track.artist || 'Unknown Artist'}`;
+        const albumTracks = tracksByAlbum.get(albumKey) || [];
+        albumTracks.push(track);
+        tracksByAlbum.set(albumKey, albumTracks);
+      }
+
+      for (const albumTracks of tracksByAlbum.values()) {
         if (cancelled) return;
-        const albumKey = `${track.album}::${track.artist}`;
-        if (seenAlbums.has(albumKey)) continue;
-        seenAlbums.add(albumKey);
+        const albumKey = `${albumTracks[0].album || 'Unknown Album'}::${albumTracks[0].artist || 'Unknown Artist'}`;
+        if (customArtworkCache[albumKey]) continue;
 
-        if (track.artworkDataUrl || artworkCache[track.id]) continue;
+        const cachedTrack = albumTracks.find(
+          (track) => track.artworkDataUrl || artworkCache[track.id]
+        );
+        let artwork =
+          cachedTrack?.artworkDataUrl ||
+          (cachedTrack ? artworkCache[cachedTrack.id] : undefined);
 
-        const dataUrl = await window.shuffleApi.getTrackArtwork(track.fullPath);
-        if (cancelled || !dataUrl) continue;
+        if (!artwork) {
+          for (const track of albumTracks) {
+            artwork = await window.shuffleApi.getTrackArtwork(track.fullPath);
+            if (artwork || cancelled) break;
+          }
+        }
+        if (cancelled) return;
+        if (!artwork) continue;
 
         setArtworkCache((prev) => {
           const next = { ...prev };
-          for (const t of database.tracks) {
-            if (`${t.album}::${t.artist}` === albumKey) {
-              next[t.id] = dataUrl;
-            }
+          for (const track of albumTracks) {
+            if (!track.artworkDataUrl) next[track.id] = artwork;
           }
           return next;
         });
       }
     };
 
-    loadAlbumArtworks();
+    loadAlbumArtworks()
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          showToast(
+            'warn',
+            error instanceof Error ? error.message : 'Falha ao carregar capas de álbum.'
+          );
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [database]);
+  }, [database, customArtworkCache]);
 
   const activeArtwork = currentTrack
-    ? currentTrack.artworkDataUrl || artworkCache[currentTrack.id]
+    ? customArtworkCache[
+        `${currentTrack.album || 'Unknown Album'}::${currentTrack.artist || 'Unknown Artist'}`
+      ] ||
+      currentTrack.artworkDataUrl ||
+      artworkCache[currentTrack.id]
     : undefined;
 
   const pendingDeleteIds = useMemo(() => {
@@ -169,17 +324,149 @@ export function App() {
       pendingChanges.filter((c) => c.type === 'delete').map((c) => c.trackId)
     );
   }, [pendingChanges]);
+  const pendingPlaylistDeleteIds = useMemo(
+    () =>
+      new Set(
+        pendingChanges
+          .filter((change) => change.type === 'playlist_delete')
+          .map(getPlaylistDeleteKey)
+      ),
+    [pendingChanges]
+  );
 
-  // Filtered tracks based on active playlist & search
+  // Group tracks by album for the album carousel and artwork view.
+  const albums = useMemo(() => {
+    if (!database) return [];
+    const map = new Map<
+      string,
+      { key: string; name: string; artist: string; tracks: IpodTrack[]; artwork?: string }
+    >();
+    for (const t of database.tracks) {
+      const name = t.album || 'Unknown Album';
+      const artist = t.artist || 'Unknown Artist';
+      const key = `${name}::${artist}`;
+      const existing = map.get(key);
+      const art =
+        customArtworkCache[key] || t.artworkDataUrl || artworkCache[t.id];
+      if (existing) {
+        existing.tracks.push(t);
+        if (!existing.artwork && art) existing.artwork = art;
+      } else {
+        map.set(key, {
+          key,
+          name,
+          artist,
+          tracks: [t],
+          artwork: art,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [database, artworkCache, customArtworkCache]);
+  const selectedAlbum = albums.find((album) => album.key === selectedAlbumKey);
+
+  const duplicateGroups = useMemo(() => {
+    if (!database) return [];
+    const groups = new Map<string, IpodTrack[]>();
+    for (const track of database.tracks) {
+      const title = normalizeMetadataText(track.title);
+      const artist = normalizeMetadataText(track.artist);
+      if (!title || !artist) continue;
+      const key = `${title}::${artist}`;
+      const matchingTracks = groups.get(key) || [];
+      matchingTracks.push(track);
+      groups.set(key, matchingTracks);
+    }
+    return Array.from(groups.entries())
+      .filter(([, tracks]) => tracks.length > 1)
+      .map(([key, tracks]) => ({
+        key,
+        title: tracks[0].title,
+        artist: tracks[0].artist,
+        tracks,
+      }));
+  }, [database]);
+  const hasDuplicateAttention = duplicateGroups.length > 0;
+  const ownedAlbumsForRecommendations = useMemo(() => {
+    const albums = new Map<string, { title: string; artist: string }>();
+    for (const track of database?.tracks || []) {
+      const title = track.album || 'Unknown Album';
+      const artist = track.artist || 'Unknown Artist';
+      if (
+        normalizeMetadataText(title) === 'unknown album' ||
+        normalizeMetadataText(artist) === 'unknown artist'
+      ) {
+        continue;
+      }
+      const key = `${normalizeMetadataText(title)}::${normalizeMetadataText(artist)}`;
+      if (!albums.has(key)) albums.set(key, { title, artist });
+    }
+    return Array.from(albums.values());
+  }, [database]);
+
+  const storageByFormat = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const track of database?.tracks || []) {
+      totals.set(track.fileType, (totals.get(track.fileType) || 0) + track.fileSize);
+    }
+    return Array.from(totals, ([format, bytes]) => ({ format, bytes })).sort(
+      (a, b) => b.bytes - a.bytes
+    );
+  }, [database]);
+
+  const storageByAlbum = useMemo(
+    () =>
+      albums
+        .map((album) => ({
+          key: album.key,
+          name: album.name,
+          artist: album.artist,
+          bytes: album.tracks.reduce((total, track) => total + track.fileSize, 0),
+        }))
+        .sort((a, b) => b.bytes - a.bytes),
+    [albums]
+  );
+
+  const audioLibraryBytes = storageByFormat.reduce((total, entry) => total + entry.bytes, 0);
+  const duplicateTrackCount = duplicateGroups.reduce(
+    (total, group) => total + group.tracks.length,
+    0
+  );
+
+  useEffect(() => {
+    if (albums.length === 0) {
+      setAlbumCarouselIndex(0);
+    } else if (albumCarouselIndex >= albums.length) {
+      setAlbumCarouselIndex(albums.length - 1);
+    }
+  }, [albums.length, albumCarouselIndex]);
+
+  const moveAlbumCarousel = (direction: number) => {
+    if (albums.length < 2) return;
+    setAlbumCarouselIndex(
+      (index) => ((index + direction) % albums.length + albums.length) % albums.length
+    );
+  };
+
+  // Filtered tracks based on active playlist, selected album & search
   const displayedTracks = useMemo(() => {
     if (!database) return [];
     let list = database.tracks;
 
-    if (activeView !== 'tracks' && activeView !== 'albums') {
-      const pl = database.playlists.find((p) => p.id === activeView);
+    if (activeView === 'albums' && selectedAlbumKey) {
+      const selectedAlbum = albums.find((album) => album.key === selectedAlbumKey);
+      list = selectedAlbum
+        ? [...selectedAlbum.tracks].sort((a, b) => a.trackNumber - b.trackNumber)
+        : [];
+    } else if (activeView === 'playlist') {
+      const playlists = database.playlists.filter((playlist) => !playlist.isMaster);
+      const pl =
+        selectedPlaylistIndex === null ? undefined : playlists[selectedPlaylistIndex];
       if (pl) {
         const idSet = new Set(pl.trackIds);
         list = list.filter((t) => idSet.has(t.id));
+      } else {
+        list = [];
       }
     }
 
@@ -194,33 +481,7 @@ export function App() {
     }
 
     return list;
-  }, [database, activeView, searchQuery]);
-
-  // Group albums for 3D Tilt Album Grid
-  const albums = useMemo(() => {
-    if (!database) return [];
-    const map = new Map<
-      string,
-      { name: string; artist: string; tracks: IpodTrack[]; artwork?: string }
-    >();
-    for (const t of database.tracks) {
-      const key = `${t.album}::${t.artist}`;
-      const existing = map.get(key);
-      const art = t.artworkDataUrl || artworkCache[t.id];
-      if (existing) {
-        existing.tracks.push(t);
-        if (!existing.artwork && art) existing.artwork = art;
-      } else {
-        map.set(key, {
-          name: t.album || 'Unknown Album',
-          artist: t.artist || 'Unknown Artist',
-          tracks: [t],
-          artwork: art,
-        });
-      }
-    }
-    return Array.from(map.values());
-  }, [database, artworkCache]);
+  }, [database, activeView, selectedAlbumKey, selectedPlaylistIndex, searchQuery, albums]);
 
   // Audio Playback
   const playTrack = (track: IpodTrack) => {
@@ -337,7 +598,58 @@ export function App() {
     ]);
   };
 
+  const handleQueuePlaylistDelete = (playlist: IpodPlaylist) => {
+    const playlistKey = getPlaylistDeleteKey(playlist);
+    const queuedDelete = pendingChanges.find(
+      (change) => change.type === 'playlist_delete' && getPlaylistDeleteKey(change) === playlistKey
+    );
+    if (queuedDelete) {
+      setPendingChanges((prev) => prev.filter((change) => change.id !== queuedDelete.id));
+      showToast('info', `Remoção da playlist "${playlist.name}" cancelada.`);
+      return;
+    }
+
+    const trackIds = Array.from(new Set(playlist.trackIds));
+    setPendingChanges((prev) => [
+      ...prev,
+      {
+        id: `del-playlist-${playlist.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'playlist_delete',
+        checked: true,
+        playlistId: playlist.id,
+        name: playlist.name,
+        trackIds,
+      },
+    ]);
+    showToast(
+      'warn',
+      `"${playlist.name}" e ${trackIds.length} música(s) marcadas para remoção. Revise antes de sincronizar.`
+    );
+  };
+
   const handleConfirmSync = async () => {
+    if (!pendingChanges.some((change) => change.checked)) return;
+
+    const selectedPlaylist =
+      activeView === 'playlist' && selectedPlaylistIndex !== null
+        ? database?.playlists.filter((playlist) => !playlist.isMaster)[selectedPlaylistIndex]
+        : undefined;
+    const removesCurrentTrack =
+      currentTrack &&
+      pendingChanges.some((change) => {
+        if (!change.checked) return false;
+        if (change.type === 'delete') return change.trackId === currentTrack.id;
+        return change.type === 'playlist_delete' && change.trackIds.includes(currentTrack.id);
+      });
+    if (removesCurrentTrack) {
+      audioRef.current?.pause();
+      audioRef.current?.removeAttribute('src');
+      audioRef.current?.load();
+      setCurrentTrack(null);
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setDuration(0);
+    }
     setIsSyncing(true);
     setSyncProgress({
       stage: 'preparing',
@@ -345,19 +657,45 @@ export function App() {
       total: pendingChanges.filter((c) => c.checked).length + 1,
       message: 'Iniciando sincronização segura...',
     });
+    setSyncError(null);
 
-    const res = await window.shuffleApi.executeSync(pendingChanges);
-    setIsSyncing(false);
+    try {
+      const res = await window.shuffleApi.executeSync(pendingChanges);
+      if (!res.success || !res.database) {
+        const message = res.error || 'Falha ao sincronizar com o iPod.';
+        setSyncError(message);
+        setSyncProgress(null);
+        showToast('warn', message);
+        return;
+      }
 
-    if (res.success && res.database) {
       setDatabase(res.database);
+      if (activeView === 'playlist') {
+        const nextPlaylists = res.database.playlists.filter((playlist) => !playlist.isMaster);
+        const nextSelectedIndex = nextPlaylists.findIndex(
+          (playlist) => playlist.id === selectedPlaylist?.id
+        );
+        if (nextSelectedIndex < 0) {
+          setActiveView('tracks');
+          setSelectedPlaylistIndex(null);
+        } else {
+          setSelectedPlaylistIndex(nextSelectedIndex);
+        }
+      }
       // Remove executed items from queue
       setPendingChanges((prev) => prev.filter((c) => !c.checked));
       setIsReviewOpen(false);
       setSyncProgress(null);
+      setSyncError(null);
       showToast('success', 'iPod Shuffle sincronizado com sucesso!');
-    } else {
-      showToast('warn', res.error || 'Falha ao sincronizar com o iPod.');
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Falha inesperada ao sincronizar com o iPod.';
+      setSyncError(message);
+      setSyncProgress(null);
+      showToast('warn', message);
+    } finally {
+      setIsSyncing(false);
     }
   };
 
@@ -413,6 +751,16 @@ export function App() {
             {/* Minimalist Battery Indicator + SVG Lightning Bolt */}
             {connected && (
               <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-emerald-500/25">
+                {justConnected && (
+                  <span
+                    className="connection-confirmation"
+                    role="status"
+                    aria-label="iPod conectado"
+                  >
+                    <CheckCircle2 className="h-4 w-4 text-emerald-300" />
+                    <span>Conectado</span>
+                  </span>
+                )}
                 <div className="relative flex items-center justify-center w-5 h-3 rounded-[3px] border border-emerald-400/70 p-[1px]">
                   <div className="w-full h-full bg-emerald-400/25 rounded-[1px]" />
                   <div className="absolute -right-[3px] w-[2px] h-1.5 bg-emerald-400/70 rounded-r-sm" />
@@ -443,9 +791,38 @@ export function App() {
       <div className="flex-1 flex min-h-0">
         {/* Left Sidebar: 3D iPod / Album Art + Colors + Playlists */}
         <aside className="w-72 shrink-0 border-r border-white/5 bg-[#0e1016]/80 flex flex-col p-4 gap-4 overflow-y-auto">
-          {/* Visual Showcase: Album Art (3D Tilt) when available, else Interactive 3D iPod */}
+          {/* Visual Showcase: selected album artwork, current track artwork, or the iPod */}
           <div className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/[0.04] to-transparent p-3 flex flex-col items-center">
-            {activeArtwork ? (
+            {selectedAlbum ? (
+              <>
+                <div className="group relative h-48 w-48 overflow-hidden rounded-xl border border-white/15 bg-white/5 shadow-2xl">
+                  {selectedAlbum.artwork ? (
+                    <img
+                      src={selectedAlbum.artwork}
+                      alt={`Capa de ${selectedAlbum.name}`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center">
+                      <Disc3 className="h-16 w-16 text-slate-500" />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Editar capa de ${selectedAlbum.name}`}
+                    title="Editar capa do álbum"
+                    onClick={() => setIsAlbumArtworkEditorOpen(true)}
+                    className="absolute right-2 top-2 rounded-lg border border-white/15 bg-black/65 p-2 text-white opacity-80 shadow-lg transition hover:bg-black/85 hover:opacity-100"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-2 w-full text-center">
+                  <p className="truncate text-xs font-medium text-white">{selectedAlbum.name}</p>
+                  <p className="truncate text-[11px] text-slate-400">{selectedAlbum.artist}</p>
+                </div>
+              </>
+            ) : activeArtwork && !justConnected ? (
               <TiltCard className="w-48 h-48 rounded-xl shadow-2xl border border-white/15">
                 <img
                   src={activeArtwork}
@@ -461,7 +838,7 @@ export function App() {
             <div className="w-full mt-2 pt-2 border-t border-white/5">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-medium text-slate-400">
-                  Cor do iPod Shuffle 4G
+                  Cor do iPod
                 </span>
                 <span className="text-[11px] text-slate-300 font-medium">
                   {IPOD_COLORS.find((c) => c.id === ipodColor)?.name}
@@ -471,7 +848,7 @@ export function App() {
                 {IPOD_COLORS.map((c) => (
                   <button
                     key={c.id}
-                    onClick={() => setIpodColor(c.id)}
+                    onClick={() => handleIpodColorChange(c.id)}
                     title={c.name}
                     className={`w-5 h-5 rounded-full transition-transform ${
                       ipodColor === c.id
@@ -482,6 +859,18 @@ export function App() {
                   />
                 ))}
               </div>
+              <p
+                className="mt-2 truncate text-[10px] text-slate-500"
+                title={
+                  database
+                    ? `A cor será lembrada para ${database.deviceName}`
+                    : 'Conecte um iPod para salvar a cor pelo nome'
+                }
+              >
+                {database
+                  ? `Cor lembrada para ${database.deviceName}`
+                  : 'Conecte um iPod para salvar a cor pelo nome'}
+              </p>
             </div>
           </div>
 
@@ -504,7 +893,117 @@ export function App() {
                 {database.tracks.length} faixas • {formatBytes(usedBytes)} de{' '}
                 {formatBytes(database.totalBytes)}
               </p>
+              <button
+                type="button"
+                aria-expanded={isStorageDetailsOpen}
+                onClick={() => setIsStorageDetailsOpen((open) => !open)}
+                className="mt-2 flex w-full items-center justify-between border-t border-white/5 pt-2 text-[11px] text-slate-400 transition-colors hover:text-white"
+              >
+                <span>Detalhar biblioteca</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    isStorageDetailsOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {isStorageDetailsOpen && (
+                <div className="mt-3 space-y-3">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-slate-500">Arquivos de música</span>
+                    <span className="font-medium text-slate-300">
+                      {formatBytes(audioLibraryBytes)}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Por formato
+                    </p>
+                    <div className="space-y-2">
+                      {storageByFormat.map((entry) => (
+                        <div key={entry.format}>
+                          <div className="mb-1 flex justify-between text-[10px]">
+                            <span className="text-slate-400">{entry.format}</span>
+                            <span className="text-slate-500">{formatBytes(entry.bytes)}</span>
+                          </div>
+                          <div className="h-1 overflow-hidden rounded-full bg-white/5">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400"
+                              style={{
+                                width: `${
+                                  audioLibraryBytes > 0
+                                    ? (entry.bytes / audioLibraryBytes) * 100
+                                    : 0
+                                }%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Por álbum
+                    </p>
+                    <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
+                      {storageByAlbum.map((album) => (
+                        <div key={album.key}>
+                          <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+                            <span
+                              className="min-w-0 truncate text-slate-400"
+                              title={`${album.name} · ${album.artist}`}
+                            >
+                              {album.name} <span className="text-slate-600">· {album.artist}</span>
+                            </span>
+                            <span className="shrink-0 text-slate-500">
+                              {formatBytes(album.bytes)}
+                            </span>
+                          </div>
+                          <div className="h-1 overflow-hidden rounded-full bg-white/5">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-violet-400 to-cyan-400"
+                              style={{
+                                width: `${
+                                  audioLibraryBytes > 0
+                                    ? (album.bytes / audioLibraryBytes) * 100
+                                    : 0
+                                }%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-[9px] leading-relaxed text-slate-600">
+                    O detalhamento usa o tamanho informado nas faixas; o uso total inclui outros
+                    arquivos do iPod.
+                  </p>
+                </div>
+              )}
             </div>
+          )}
+
+          {connected && database && (
+            <button
+              type="button"
+              onClick={() => setIsAlbumRecommendationsOpen(true)}
+              disabled={ownedAlbumsForRecommendations.length === 0}
+              className="flex w-full items-center gap-3 rounded-xl border border-amber-400/15 bg-gradient-to-r from-amber-400/[0.08] to-white/[0.02] p-3 text-left transition-colors hover:border-amber-300/30 hover:from-amber-400/[0.12] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span className="rounded-lg bg-amber-300/10 p-2 text-amber-300">
+                <Sparkles className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-medium text-slate-200">
+                  Sugestões de álbuns
+                </span>
+                <span className="mt-0.5 block truncate text-[10px] text-slate-500">
+                  Descubra artistas parecidos com sua biblioteca
+                </span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+            </button>
           )}
 
           {/* Navigation & Playlists */}
@@ -513,7 +1012,11 @@ export function App() {
               Biblioteca X-Ray
             </p>
             <button
-              onClick={() => setActiveView('tracks')}
+              onClick={() => {
+                setActiveView('tracks');
+                setSelectedAlbumKey(null);
+                setSelectedPlaylistIndex(null);
+              }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
                 activeView === 'tracks'
                   ? 'bg-white/10 text-white'
@@ -530,7 +1033,11 @@ export function App() {
             </button>
 
             <button
-              onClick={() => setActiveView('albums')}
+              onClick={() => {
+                setActiveView('albums');
+                setSelectedAlbumKey(null);
+                setSelectedPlaylistIndex(null);
+              }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
                 activeView === 'albums'
                   ? 'bg-white/10 text-white'
@@ -546,26 +1053,67 @@ export function App() {
             </p>
             {database?.playlists
               .filter((p) => !p.isMaster)
-              .map((pl) => (
-                <button
-                  key={pl.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveView(pl.id);
-                    setSearchQuery('');
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
-                    activeView === pl.id
+              .map((pl, index) => (
+                <div
+                  key={`${pl.id}-${index}`}
+                  className={`flex items-center gap-1 rounded-xl transition-colors ${
+                    activeView === 'playlist' && selectedPlaylistIndex === index
                       ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5'
+                      : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                  } ${
+                    pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                      ? 'opacity-55'
+                      : ''
                   }`}
                 >
-                  <ListMusic className="w-4 h-4 text-sky-400 shrink-0" />
-                  <span className="truncate">{pl.name}</span>
-                  <span className="ml-auto text-[10px] text-slate-500">
-                    {pl.trackIds.length}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('playlist');
+                      setSelectedPlaylistIndex(index);
+                      setSelectedAlbumKey(null);
+                      setSearchQuery('');
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-xs font-medium"
+                  >
+                    <ListMusic className="h-4 w-4 shrink-0 text-sky-400" />
+                    <span
+                      className={`truncate ${
+                        pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl)) ? 'line-through' : ''
+                      }`}
+                    >
+                      {pl.name}
+                    </span>
+                    <span className="ml-auto text-[10px] text-slate-500">
+                      {pl.trackIds.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={
+                      pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                        ? `Cancelar remoção da playlist ${pl.name}`
+                        : `Marcar remoção da playlist ${pl.name}`
+                    }
+                    title={
+                      pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                        ? 'Cancelar remoção da playlist e das músicas'
+                        : 'Remover playlist e suas músicas na próxima sincronização'
+                    }
+                    onClick={() => handleQueuePlaylistDelete(pl)}
+                    className={`mr-1.5 rounded-lg p-1.5 transition-colors ${
+                      pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl))
+                        ? 'text-rose-300 hover:bg-rose-500/15'
+                        : 'text-slate-500 hover:bg-rose-500/10 hover:text-rose-300'
+                    }`}
+                  >
+                    {pendingPlaylistDeleteIds.has(getPlaylistDeleteKey(pl)) ? (
+                      <X className="h-3.5 w-3.5" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               ))}
           </div>
         </aside>
@@ -580,6 +1128,39 @@ export function App() {
           onDrop={handleDrop}
           className="flex-1 flex flex-col min-w-0 relative bg-[#0b0c10]"
         >
+          {justConnected && (
+            <div className="connection-celebration" role="status" aria-live="polite">
+              <div className="connection-celebration-backdrop" />
+              <div className="connection-celebration-card">
+                <div className="connection-device-scene" aria-hidden="true">
+                  <div className="connection-orbit connection-orbit-outer" />
+                  <div className="connection-orbit connection-orbit-inner" />
+                  <Ipod3D colorId={ipodColor} connected size="sm" />
+                  <span className="connection-check-badge">
+                    <CheckCircle2 className="h-7 w-7" />
+                  </span>
+                </div>
+                <div className="connection-celebration-copy">
+                  <span className="connection-celebration-kicker">
+                    <span />
+                    Conexão confirmada
+                  </span>
+                  <h2>iPod conectado!</h2>
+                  <p>Sua biblioteca está pronta para sincronizar.</p>
+                  {database && (
+                    <div className="connection-device-details">
+                      <HardDrive className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        {database.deviceName} · {database.driveLetter.replace('\\', '')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div className="connection-celebration-progress" />
+              </div>
+            </div>
+          )}
+
           {/* Drag & Drop Overlay */}
           {isDraggingOver && (
             <div className="absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-emerald-400 bg-emerald-950/40 backdrop-blur-sm flex flex-col items-center justify-center pointer-events-none">
@@ -623,6 +1204,36 @@ export function App() {
               >
                 <FolderPlus className="w-3.5 h-3.5 text-sky-400" />
                 Pasta → Playlist
+              </button>
+
+              <button
+                type="button"
+                aria-label={
+                  hasDuplicateAttention
+                    ? `Revisar ${duplicateGroups.length} grupo(s) de músicas duplicadas`
+                    : 'Nenhuma duplicata pendente'
+                }
+                title={
+                  hasDuplicateAttention
+                    ? `${duplicateGroups.length} grupo(s) de duplicatas pendentes`
+                    : 'Nenhuma duplicata pendente'
+                }
+                onClick={() => setIsDuplicateReviewOpen(true)}
+                disabled={!connected || !hasDuplicateAttention}
+                className={`relative rounded-xl border p-2 transition-colors disabled:cursor-default ${
+                  hasDuplicateAttention
+                    ? 'border-amber-400/30 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20'
+                    : 'border-white/10 bg-white/5 text-slate-500 opacity-60'
+                }`}
+              >
+                <Bell
+                  className={`h-4 w-4 ${hasDuplicateAttention ? 'animate-pulse' : ''}`}
+                />
+                {hasDuplicateAttention && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-bold text-slate-950">
+                    {duplicateGroups.length > 9 ? '9+' : duplicateGroups.length}
+                  </span>
+                )}
               </button>
 
               <button
@@ -684,32 +1295,159 @@ export function App() {
                   faixas e sincronizar playlists com segurança.
                 </p>
               </div>
-            ) : activeView === 'albums' ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
-                {albums.map((alb, idx) => (
-                  <TiltCard
-                    key={`${alb.name}-${idx}`}
-                    onClick={() => alb.tracks[0] && playTrack(alb.tracks[0])}
-                    className="rounded-2xl border border-white/10 bg-white/[0.03] p-3 cursor-pointer hover:border-white/25 transition-colors"
-                  >
-                    <div className="aspect-square rounded-xl overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900 mb-3 flex items-center justify-center">
-                      {alb.artwork ? (
-                        <img
-                          src={alb.artwork}
-                          alt={alb.name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Ipod3D colorId={ipodColor} size="sm" connected={connected} />
-                      )}
+            ) : activeView === 'albums' && !selectedAlbumKey ? (
+              <div className="h-full min-h-[420px] flex flex-col items-center justify-center">
+                {albums.length > 0 ? (
+                  <>
+                    <div
+                      className={`album-carousel-stage ${isDraggingCarousel ? 'is-dragging' : ''}`}
+                      role="region"
+                      aria-label="Carrossel de álbuns"
+                      onPointerDown={(event) => {
+                        if (event.pointerType !== 'mouse' || event.button !== 0) return;
+                        const clickedCard =
+                          event.target instanceof Element
+                            ? event.target.closest('button')
+                            : null;
+                        const captureTarget = clickedCard ?? event.currentTarget;
+                        albumDragRef.current = {
+                          startX: event.clientX,
+                          lastSteps: 0,
+                          moved: false,
+                          captureTarget,
+                        };
+                        captureTarget.setPointerCapture(event.pointerId);
+                        setIsDraggingCarousel(true);
+                      }}
+                      onPointerMove={(event) => {
+                        const drag = albumDragRef.current;
+                        if (!drag) return;
+                        const delta = drag.startX - event.clientX;
+                        if (Math.abs(delta) > 8) drag.moved = true;
+                        const steps = Math.trunc(delta / 100);
+                        if (steps !== drag.lastSteps) {
+                          moveAlbumCarousel(steps - drag.lastSteps);
+                          drag.lastSteps = steps;
+                        }
+                      }}
+                      onPointerUp={(event) => {
+                        const drag = albumDragRef.current;
+                        albumDragRef.current = null;
+                        setIsDraggingCarousel(false);
+                        if (drag?.moved) {
+                          suppressAlbumClickRef.current = true;
+                          window.setTimeout(() => {
+                            suppressAlbumClickRef.current = false;
+                          }, 0);
+                        }
+                        if (drag?.captureTarget.hasPointerCapture(event.pointerId)) {
+                          drag.captureTarget.releasePointerCapture(event.pointerId);
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        albumDragRef.current = null;
+                        setIsDraggingCarousel(false);
+                      }}
+                      onClickCapture={(event) => {
+                        if (!suppressAlbumClickRef.current) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        suppressAlbumClickRef.current = false;
+                      }}
+                      onTouchStart={(event) => {
+                        albumSwipeStartX.current = event.touches[0]?.clientX ?? null;
+                      }}
+                      onTouchEnd={(event) => {
+                        const startX = albumSwipeStartX.current;
+                        const endX = event.changedTouches[0]?.clientX;
+                        albumSwipeStartX.current = null;
+                        if (startX === null || endX === undefined) return;
+                        const delta = endX - startX;
+                        if (Math.abs(delta) > 40) moveAlbumCarousel(delta < 0 ? 1 : -1);
+                      }}
+                    >
+                      {albums.map((alb, index) => {
+                        let offset = index - albumCarouselIndex;
+                        const half = albums.length / 2;
+                        if (offset > half) offset -= albums.length;
+                        if (offset < -half) offset += albums.length;
+                        const distance = Math.abs(offset);
+                        const isActive = offset === 0;
+                        const scale = Math.max(0.68, 1 - distance * 0.12);
+
+                        return (
+                          <button
+                            key={alb.key}
+                            type="button"
+                            aria-label={`${alb.name}, ${alb.artist}${isActive ? ', álbum selecionado' : ''}`}
+                            aria-current={isActive ? 'true' : undefined}
+                            onClick={() => {
+                              if (!isActive) {
+                                setAlbumCarouselIndex(index);
+                                return;
+                              }
+                              setSelectedAlbumKey(alb.key);
+                              setSearchQuery('');
+                            }}
+                            className={`album-carousel-card ${isActive ? 'is-active' : ''}`}
+                            style={{
+                              transform: `translateX(calc(-50% + ${offset * 148}px)) translateZ(${-distance * 90}px) rotateY(${offset * -28}deg) scale(${scale})`,
+                              zIndex: 20 - distance,
+                              opacity: distance > 2 ? 0 : 1,
+                              pointerEvents: distance > 2 ? 'none' : 'auto',
+                            }}
+                          >
+                            <div className="album-carousel-art">
+                              {alb.artwork ? (
+                                <img src={alb.artwork} alt="" draggable={false} />
+                              ) : (
+                                <Disc3 className="h-16 w-16 text-slate-500" />
+                              )}
+                            </div>
+                            <div className="album-carousel-caption">
+                              <p className="truncate text-sm font-semibold text-white">{alb.name}</p>
+                              <p className="mt-1 truncate text-xs text-slate-400">{alb.artist}</p>
+                              <p className="mt-2 text-[10px] uppercase tracking-wider text-slate-500">
+                                {alb.tracks.length} faixa(s)
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <p className="text-xs font-semibold text-white truncate">{alb.name}</p>
-                    <p className="text-[11px] text-slate-400 truncate mt-0.5">{alb.artist}</p>
-                    <p className="text-[10px] text-slate-500 mt-1">
-                      {alb.tracks.length} faixa(s)
+                    <div className="mt-3 flex items-center gap-6">
+                      <button
+                        type="button"
+                        aria-label="Álbum anterior"
+                        onClick={() => moveAlbumCarousel(-1)}
+                        disabled={albums.length < 2}
+                        className="rounded-full border border-white/10 bg-white/5 p-2 text-slate-300 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+                      >
+                        <ChevronLeft className="h-5 w-5" />
+                      </button>
+                      <span className="min-w-16 text-center text-xs tabular-nums text-slate-400">
+                        {albumCarouselIndex + 1} / {albums.length}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Próximo álbum"
+                        onClick={() => moveAlbumCarousel(1)}
+                        disabled={albums.length < 2}
+                        className="rounded-full border border-white/10 bg-white/5 p-2 text-slate-300 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+                      >
+                        <ChevronRight className="h-5 w-5" />
+                      </button>
+                    </div>
+                    <p className="mt-4 text-[11px] text-slate-500">
+                      Clique na capa central para ver as faixas
                     </p>
-                  </TiltCard>
-                ))}
+                  </>
+                ) : (
+                  <div className="text-center text-slate-500">
+                    <Disc3 className="mx-auto mb-3 h-10 w-10 opacity-40" />
+                    <p className="text-sm text-slate-300">Nenhum álbum encontrado</p>
+                  </div>
+                )}
               </div>
             ) : displayedTracks.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center text-slate-500">
@@ -722,6 +1460,26 @@ export function App() {
                 </p>
               </div>
             ) : (
+              <>
+                {activeView === 'albums' && selectedAlbumKey && (
+                  <div className="flex items-center gap-3 mb-4">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAlbumKey(null)}
+                      className="px-3 py-1.5 rounded-lg text-xs text-slate-300 bg-white/5 hover:bg-white/10 transition-colors"
+                    >
+                      Voltar aos álbuns
+                    </button>
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-semibold text-white truncate">
+                        {albums.find((album) => album.key === selectedAlbumKey)?.name}
+                      </h2>
+                      <p className="text-xs text-slate-400 truncate">
+                        {albums.find((album) => album.key === selectedAlbumKey)?.artist}
+                      </p>
+                    </div>
+                  </div>
+                )}
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-white/10 text-[11px] font-medium text-slate-500 uppercase tracking-wider">
@@ -834,6 +1592,7 @@ export function App() {
                   })}
                 </tbody>
               </table>
+              </>
             )}
           </div>
         </main>
@@ -926,25 +1685,179 @@ export function App() {
         </div>
       </footer>
 
+      {isAlbumRecommendationsOpen && database && (
+        <AlbumRecommendationsModal
+          libraryAlbums={ownedAlbumsForRecommendations}
+          ownedAlbums={ownedAlbumsForRecommendations}
+          onClose={() => setIsAlbumRecommendationsOpen(false)}
+        />
+      )}
+
+      {isDuplicateReviewOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="duplicate-review-title"
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#12141b] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+              <div>
+                <h2 id="duplicate-review-title" className="text-lg font-semibold text-white">
+                  Revisar músicas duplicadas
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Agrupadas pelo mesmo título e artista. Escolha manualmente o que marcar para
+                  remoção.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar revisão de duplicatas"
+                onClick={() => setIsDuplicateReviewOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+              {duplicateGroups.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-400">
+                  Nenhuma duplicata encontrada na biblioteca.
+                </div>
+              ) : (
+                duplicateGroups.map((group) => (
+                  <section
+                    key={group.key}
+                    className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.02]"
+                  >
+                    <div className="border-b border-white/5 px-4 py-3">
+                      <p className="truncate text-sm font-semibold text-white">{group.title}</p>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        {group.artist} · {group.tracks.length} cópias
+                      </p>
+                    </div>
+                    <div className="divide-y divide-white/5">
+                      {group.tracks.map((track, index) => {
+                        const markedForDelete = pendingDeleteIds.has(track.id);
+                        return (
+                          <div
+                            key={track.id}
+                            className="flex items-center gap-3 px-4 py-3"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium text-slate-200">
+                                Cópia {index + 1} · {track.fileType}
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                                {track.album || 'Álbum desconhecido'} ·{' '}
+                                {formatBytes(track.fileSize)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleQueueDelete(track)}
+                              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[10px] font-medium transition-colors ${
+                                markedForDelete
+                                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+                                  : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {markedForDelete ? 'Cancelar remoção' : 'Marcar remoção'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 px-6 py-4">
+              <p className="max-w-sm text-[11px] text-slate-500">
+                Nada será apagado até você confirmar a sincronização.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsDuplicateReviewOpen(false)}
+                  className="rounded-xl px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="button"
+                  disabled={!duplicateGroups.some((group) =>
+                    group.tracks.some((track) => pendingDeleteIds.has(track.id))
+                  )}
+                  onClick={() => {
+                    setIsDuplicateReviewOpen(false);
+                    setIsReviewOpen(true);
+                  }}
+                  className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Revisar fila de sincronização
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Review Before Sync Modal */}
+      {isAlbumArtworkEditorOpen && selectedAlbum && (
+        <AlbumArtworkEditorModal
+          album={selectedAlbum.name}
+          artist={selectedAlbum.artist}
+          currentArtwork={selectedAlbum.artwork}
+          onClose={() => setIsAlbumArtworkEditorOpen(false)}
+          onSave={async (source) => {
+            const result = await window.shuffleApi.saveAlbumArtwork(
+              selectedAlbum.name,
+              selectedAlbum.artist,
+              source
+            );
+            if (!result.success) {
+              throw new Error(result.error || 'Não foi possível salvar a capa.');
+            }
+            setCustomArtworkCache((previous) => ({
+              ...previous,
+              [selectedAlbum.key]: source,
+            }));
+            setIsAlbumArtworkEditorOpen(false);
+            showToast('success', `Capa de "${selectedAlbum.name}" salva.`);
+          }}
+        />
+      )}
       <ReviewSyncModal
         isOpen={isReviewOpen}
         pendingChanges={pendingChanges}
         isSyncing={isSyncing}
         syncProgress={syncProgress}
+        syncError={syncError}
         onToggleItem={(id) =>
-          setPendingChanges((prev) =>
-            prev.map((c) => (c.id === id ? { ...c, checked: !c.checked } : c))
-          )
+          {
+            setSyncError(null);
+            setPendingChanges((prev) =>
+              prev.map((c) => (c.id === id ? { ...c, checked: !c.checked } : c))
+            );
+          }
         }
-        onToggleAll={(checked) =>
-          setPendingChanges((prev) => prev.map((c) => ({ ...c, checked })))
-        }
-        onRemoveItem={(id) =>
-          setPendingChanges((prev) => prev.filter((c) => c.id !== id))
-        }
+        onToggleAll={(checked) => {
+          setSyncError(null);
+          setPendingChanges((prev) => prev.map((c) => ({ ...c, checked })));
+        }}
+        onRemoveItem={(id) => {
+          setSyncError(null);
+          setPendingChanges((prev) => prev.filter((c) => c.id !== id));
+        }}
         onConfirmSync={handleConfirmSync}
-        onClose={() => setIsReviewOpen(false)}
+        onClose={() => {
+          setSyncError(null);
+          setIsReviewOpen(false);
+        }}
       />
     </div>
   );

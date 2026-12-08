@@ -40,6 +40,45 @@ contextBridge.exposeInMainWorld('shuffleApi', {
   getTrackArtwork: (fullPath: string): Promise<string | undefined> =>
     ipcRenderer.invoke('ipod:getTrackArtwork', fullPath),
 
+  getAlbumArtwork: (album: string, artist: string): Promise<string | undefined> =>
+    ipcRenderer.invoke('ipod:getAlbumArtwork', album, artist),
+
+  saveAlbumArtwork: (
+    album: string,
+    artist: string,
+    source: string
+  ): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('ipod:saveAlbumArtwork', album, artist, source),
+
+  searchAlbumArtworkSuggestions: (
+    album: string,
+    artist: string
+  ): Promise<{
+    success: boolean;
+    suggestions: { title: string; artist: string; artworkUrl: string; year?: string }[];
+    error?: string;
+  }> => ipcRenderer.invoke('ipod:searchAlbumArtworkSuggestions', album, artist),
+
+  getAlbumRecommendations: (
+    seedAlbums: { title: string; artist: string }[],
+    ownedAlbums: { title: string; artist: string }[]
+  ): Promise<{
+    success: boolean;
+    suggestions: {
+      id: number;
+      title: string;
+      artist: string;
+      coverUrl: string;
+      url: string;
+      year?: string;
+      basedOn: string;
+    }[];
+    error?: string;
+  }> => ipcRenderer.invoke('ipod:getAlbumRecommendations', seedAlbums, ownedAlbums),
+
+  openDeezerAlbum: (url: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('ipod:openDeezerAlbum', url),
+
   executeSync: (
     pendingChanges: PendingSyncChange[]
   ): Promise<{ success: boolean; database?: IpodDatabase; error?: string }> =>
